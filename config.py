@@ -12,6 +12,8 @@ class EnvConfig:
     rds_master_password: pulumi.Output[str]
     alert_email: pulumi.Output[str]
     cmo_name: str
+    domain_name: str
+    www_record_ip: str
 
 
 def load_env_config() -> EnvConfig:
@@ -25,5 +27,7 @@ def load_env_config() -> EnvConfig:
         rds_master_password=config.require_secret("rds_master_password"),
         alert_email=config.require_secret("alert_email"),
         cmo_name=config.require("cmo_name"),
+        domain_name=config.require("domain_name"),
+        www_record_ip=config.require("www_record_ip"),
     )
     return env_config
