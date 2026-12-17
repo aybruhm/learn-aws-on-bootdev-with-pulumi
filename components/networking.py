@@ -23,6 +23,7 @@ def make_networking(
         name,
         tags=tags,
         cidr_block="10.0.0.0/22",
+        enable_dns_hostnames=True, # required for route53 (dns)
     )
 
     # ===== Create subnets
