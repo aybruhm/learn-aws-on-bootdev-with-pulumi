@@ -1,9 +1,11 @@
 config:
   aws:region: eu-north-1
   bootdev-learn-aws-with-pulumi:local_ip:
-    secure: AAABAKav8xSBQ0mzCM4z9tDpZnCjwRbISjstv8TDfbgcP/Y6kcICcD2m/aHd
+    secure: AAABALWW1l5d5/Bjxqh45A8glbYBfc7cMCLijEnSE+xKDkbdqdg8k2XAciqwqA==
   bootdev-learn-aws-with-pulumi:rds_master_password:
     secure: AAABAJWnKsyuHm/hf52HlbuY2eCULtq2V+cRtZOfZSk7tzIgWF0Z3jlUyv7Fzx7HIHyz2x/1lnwO2/YDckr0wTCDCFoyKim1fIc=
   bootdev-learn-aws-with-pulumi:cmo_name: Dr. Strangelove
   bootdev-learn-aws-with-pulumi:alert_email:
     secure: AAABAGbVdOse/k/zn0h7wZMqF0JirMuQxpW2Fw8x7j35o//RuOGTqaFZ26sCLSCpU7y+897oEO3LiKICo91EkU8v
+  bootdev-learn-aws-with-pulumi:domain_name: patientping.internal
+  bootdev-learn-aws-with-pulumi:www_record_ip: 10.0.10.50

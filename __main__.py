@@ -8,8 +8,8 @@ Ch 1. Cloud Computing
     Core concepts only -- nothing provisioned.
 
 Ch 2. Networking -- VPCs
-    - VPC (10.0.0.0/22) in eu-west-2
-    - 2 public subnets (eu-west-2a/b) and 2 private subnets (eu-west-2c/d)
+    - VPC (10.0.0.0/22) in eu-north-1 with DNS hostnames enabled
+    - 2 public subnets (eu-north-1a/b) and 2 private subnets (eu-north-1b/c)
     - Internet gateway
     - Public and private route tables with subnet associations
 
@@ -24,7 +24,7 @@ Ch 3. EC2 -- Elastic Compute Cloud
 Ch 4. RDS -- Relational Database Service
     - Private subnet group spanning the private subnets
     - RDS security group: Postgres (5432) from the EC2 security group only
-    - Primary Postgres instance (patientping-db) in eu-west-2c
+    - Primary Postgres instance (patientping-db) in eu-north-1b
       (t3.micro, 20 GB encrypted gp2 storage, latest engine version)
     - Read replica (patientping-replica)
 
@@ -44,7 +44,21 @@ Ch 5. IAM -- Identity and Access Management
     - IAM policy (patientping-ssm-access) granting ssm:GetParameter /
       ssm:GetParameters on both parameters, attached to the EC2 role
 
-Ch 6-11. CloudWatch, Route 53, S3, CloudFront, ECS, Lambda
+Ch 6. CloudWatch
+    - Dashboard (patientping-dashboard) charting the backup instance's CPU
+    - IAM role and instance profile for the CloudWatch agent on the backup
+      instance, with policies for logs, custom metrics, and SSM parameters
+    - CPU alarm (patientping-cpu-alarm): average above 20% over 5 minutes
+    - SNS topic (patientping-alerts) with an email subscription, notified on
+      ALARM and OK
+
+Ch 7. Route 53 -- DNS
+    - Private hosted zone (domain_name from stack config, e.g.
+      patientping.internal), resolvable only from within the VPC
+    - A record: www.<domain_name> -> www_record_ip from stack config
+    - CNAME record: blog.<domain_name> -> www.<domain_name>
+
+Ch 8-11. S3, CloudFront, ECS, Lambda
     Not yet implemented -- added as the course progresses.
 """
 
@@ -53,6 +67,7 @@ import pulumi
 from components.backups import make_ec2_backup
 from components.compute import make_compute
 from components.data_plane import make_data_plane
+from components.dns import make_hosted_zone, make_hosted_zone_records
 from components.iam import make_iam
 from components.monitoring import (
     make_external_monitoring,
@@ -181,6 +196,23 @@ monitoring_alarm_outputs = make_monitoring_alarm(
     tags=DEFAULT_TAGS,
 )
 
+# Create route53
+# --- hosted zone
+hosted_zone_outputs = make_hosted_zone(
+    name=APP_NAME,
+    vpc=networking_outputs.vpc,
+    env=env_config,
+    tags=DEFAULT_TAGS,
+)
+
+# --- hosted zone record
+hosted_zone_records_outputs = make_hosted_zone_records(
+    name=APP_NAME,
+    hosted_zone=hosted_zone_outputs.hosted_zone,
+    env=env_config,
+    tags=DEFAULT_TAGS,
+)
+
 # Export resources output
 pulumi.export("vpc_id", networking_outputs.vpc.id)
 pulumi.export(
@@ -260,4 +292,32 @@ pulumi.export(
 pulumi.export(
     "ec2_monitoring_alarm_sns_topic_subscription_endpoint",
     monitoring_alarm_outputs.cw_sns_subscription.endpoint,
+)
+pulumi.export(
+    "dns_hosted_zone",
+    {
+        "id": hosted_zone_outputs.hosted_zone.id,
+        "name": hosted_zone_outputs.hosted_zone.name,
+    },
+)
+pulumi.export(
+    "dns_hosted_zone_record",
+    [
+        {
+            "record": "A",
+            "config": {
+                "id": hosted_zone_records_outputs.zone_a_record.id,
+                "name": hosted_zone_records_outputs.zone_a_record.name,
+                "type": hosted_zone_records_outputs.zone_a_record.type,
+            },
+        },
+        {
+            "record": "CNAME",
+            "config": {
+                "id": hosted_zone_records_outputs.zone_cname_record.id,
+                "name": hosted_zone_records_outputs.zone_cname_record.name,
+                "type": hosted_zone_records_outputs.zone_cname_record.type,
+            },
+        },
+    ],
 )
