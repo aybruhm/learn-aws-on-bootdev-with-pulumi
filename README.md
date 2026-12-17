@@ -17,7 +17,8 @@ services themselves while making use of Pulumi IaC.
 | 4 | RDS | Postgres primary + read replica, private subnet group, security group |
 | 5 | IAM + SSM | IAM user, group + membership, EC2 read-only policy, EC2 role + instance profile, `/DATABASE_URL` + `/CMO_NAME` SSM parameters, SSM access policy |
 | 6 | CloudWatch | Dashboard, EC2 monitoring role/profile, logs, custom memory/swap metrics, and SNS CPU alarm |
-| 7–11 | Route 53, S3, CloudFront, ECS, Lambda | Planned — added as the course progresses |
+| 7 | Route 53 — DNS | Private hosted zone (`patientping.internal`) attached to the VPC, `www` A record, `blog` CNAME record |
+| 8–11 | S3, CloudFront, ECS, Lambda | Planned — added as the course progresses |
 
 ## Prerequisites
 
@@ -41,6 +42,8 @@ services themselves while making use of Pulumi IaC.
    pulumi config set --secret rds_master_password "your-strong-password"
    pulumi config set --secret alert_email "you@example.com"
    pulumi config set cmo_name "Dr. Strangelove"
+   pulumi config set domain_name "patientping.internal"
+   pulumi config set www_record_ip "10.0.10.50"
    ```
 
    - `local_ip` — your public IPv4 address, whitelisted for SSH in the EC2
@@ -49,6 +52,8 @@ services themselves while making use of Pulumi IaC.
    - `alert_email` — the email address subscribed to CPU alarm notifications.
      AWS sends a confirmation email before the subscription becomes active.
    - `cmo_name` — the CMO name, stored in the `/CMO_NAME` SSM parameter.
+   - `domain_name` — the domain of the private Route 53 hosted zone.
+   - `www_record_ip` — the test IP address the `www` A record points to.
 
 3. Preview and deploy:
 
@@ -213,11 +218,37 @@ services themselves while making use of Pulumi IaC.
    more than 20% CPU over a 5-minute period. The alarm publishes notifications
    to the SNS topic for both ALARM and OK states.
 
-9. Tear everything down when you're done:
+9. Verify the DNS records (chapter 7):
 
-   ```bash
-   pulumi destroy
-   ```
+    The `patientping.internal` hosted zone is private, so its records resolve
+    only from inside the VPC. If you have `dig` locally, this lookup should
+    return nothing:
+
+    ```bash
+    dig www.patientping.internal +short
+    ```
+
+    Now connect to the web instance and run the lookups **on the instance**:
+
+    ```bash
+    # From your machine (same SSH command as step 4)
+    make connect_to_ec2
+
+    # On the instance
+    sudo dnf install bind-utils -y
+    dig www.patientping.internal +short
+    dig blog.patientping.internal +short
+    ```
+
+    `www` returns `10.0.10.50`. `blog` is a CNAME, so it returns
+    `www.patientping.internal.` followed by the same IP. The IP is only a test
+    value (`www_record_ip`); no server is listening there.
+
+10. Tear everything down when you're done:
+
+    ```bash
+    pulumi destroy
+    ```
 
 ## Project layout
 
@@ -232,7 +263,8 @@ services themselves while making use of Pulumi IaC.
 │   ├── data_plane.py  # Ch 4: RDS Postgres primary + read replica
 │   ├── iam.py         # Ch 5: IAM user, group, policies, EC2 role + instance profile
 │   ├── secrets.py     # Ch 5: SSM parameters + EC2 SSM access policy
-│   └── monitoring.py  # Ch 6: CloudWatch dashboard, role, profile, and policies
+│   ├── monitoring.py  # Ch 6: CloudWatch dashboard, role, profile, and policies
+│   └── dns.py         # Ch 7: Route 53 private hosted zone, A and CNAME records
 ├── Pulumi.yaml        # Project metadata
 └── Pulumi.dev.yaml    # Stack config (region, secrets)
 ```
@@ -246,6 +278,8 @@ services themselves while making use of Pulumi IaC.
 | `rds_master_password` | secret | Postgres master password for RDS; baked into the `/DATABASE_URL` SSM parameter |
 | `alert_email` | secret | Email address subscribed to CloudWatch alarm notifications |
 | `cmo_name` | string | CMO name stored in the `/CMO_NAME` SSM parameter |
+| `domain_name` | string | Domain name of the private Route 53 hosted zone |
+| `www_record_ip` | string | Test IP address the `www` A record points to |
 
 ## Stack outputs
 
@@ -263,11 +297,13 @@ services themselves while making use of Pulumi IaC.
 - `ec2_monitoring_alarm_name`
 - `ec2_monitoring_alarm_sns_topic_name`
 - `ec2_monitoring_alarm_sns_topic_subscription_endpoint`
+- `dns_hosted_zone`, `dns_hosted_zone_record`
 
 Inspect them with `pulumi stack output`.
 
 ## A note on cost
 
 RDS (even t3.micro) and Elastic IPs are **not** free tier. The Elastic IP
-also bills while the instance is stopped. If you're not actively working
+also bills while the instance is stopped. The Route 53 hosted zone has a
+small monthly charge too. If you're not actively working
 through a chapter, run `pulumi destroy` to avoid surprise charges.
