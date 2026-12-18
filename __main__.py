@@ -62,6 +62,9 @@ Ch 8-11. S3, CloudFront, ECS, Lambda
     Not yet implemented -- added as the course progresses.
 """
 
+import os
+from pathlib import Path
+
 import pulumi
 
 from components.backups import make_ec2_backup
@@ -77,9 +80,17 @@ from components.monitoring import (
 from components.networking import make_networking
 from components.secrets import attach_ssm_parameters_to_ec2, make_ssm_parameters
 from components.snapshots import make_snapshots
+from components.storage import (
+    add_public_access_policy,
+    download_favicon_to_assets_dir,
+    make_storage,
+    upload_favicon_to_s3_bucket,
+)
 from config import load_env_config
 
 # Constants
+ROOT_DIR = Path(__file__).resolve().parent
+ASSETS_DIR = ROOT_DIR / "assets"
 APP_NAME = "patientping"
 DEFAULT_TAGS = {
     "Name": APP_NAME,
@@ -213,6 +224,31 @@ hosted_zone_records_outputs = make_hosted_zone_records(
     tags=DEFAULT_TAGS,
 )
 
+# Create storage (gp s3 bucket)
+storage_outputs = make_storage(
+    name=APP_NAME,
+    env=env_config,
+    tags=DEFAULT_TAGS,
+)
+
+# Downlaod favicon to assets directory
+download_favicon_to_assets_dir(assets_path=str(ASSETS_DIR))
+
+# Upload favicon to s3 bucket
+favicon_bucket = upload_favicon_to_s3_bucket(
+    name=APP_NAME,
+    bucket=storage_outputs.bucket,
+    tags=DEFAULT_TAGS,
+    favicon_path=os.path.join(ASSETS_DIR, "favicon.ico"),
+)
+
+# Add public read access to s3 bucket
+add_public_access_policy(
+    name=APP_NAME,
+    bucket=storage_outputs.bucket,
+    public_access_block=storage_outputs.public_access_block,
+)
+
 # Export resources output
 pulumi.export("vpc_id", networking_outputs.vpc.id)
 pulumi.export(
@@ -320,4 +356,14 @@ pulumi.export(
             },
         },
     ],
+)
+pulumi.export("s3_storage_id", storage_outputs.bucket.id)
+pulumi.export(
+    "favicon_url",
+    pulumi.Output.concat(
+        "https://",
+        storage_outputs.bucket.bucket_regional_domain_name,
+        "/",
+        favicon_bucket.key,
+    ),
 )
