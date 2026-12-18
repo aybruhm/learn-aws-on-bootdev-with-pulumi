@@ -18,7 +18,8 @@ services themselves while making use of Pulumi IaC.
 | 5 | IAM + SSM | IAM user, group + membership, EC2 read-only policy, EC2 role + instance profile, `/DATABASE_URL` + `/CMO_NAME` SSM parameters, SSM access policy |
 | 6 | CloudWatch | Dashboard, EC2 monitoring role/profile, logs, custom memory/swap metrics, and SNS CPU alarm |
 | 7 | Route 53 — DNS | Private hosted zone (`patientping.internal`) attached to the VPC, `www` A record, `blog` CNAME record |
-| 8–11 | S3, CloudFront, ECS, Lambda | Planned — added as the course progresses |
+| 8 | S3 — Storage | Public-read bucket auto-named by Pulumi (ownership controls, public access block, ACL, versioning disabled), bucket policy for public `s3:GetObject`, `favicon.ico` object |
+| 9–11 | CloudFront, ECS, Lambda | Planned — added as the course progresses |
 
 ## Prerequisites
 
@@ -26,6 +27,8 @@ services themselves while making use of Pulumi IaC.
 - AWS credentials available to Pulumi (AWS CLI profile or environment variables).
 - [Pulumi CLI](https://www.pulumi.com/docs/install/) installed and logged in.
 - Python 3.12+ and [uv](https://docs.astral.sh/uv/) — the project manages dependencies with uv.
+- `wget` — used to download the course favicon into `assets/` on the first
+  `pulumi preview` or `pulumi up`.
 
 ## Getting started
 
@@ -244,7 +247,21 @@ services themselves while making use of Pulumi IaC.
     `www.patientping.internal.` followed by the same IP. The IP is only a test
     value (`www_record_ip`); no server is listening there.
 
-10. Tear everything down when you're done:
+10. Check the favicon in S3 (chapter 8):
+
+    Pulumi downloads the course favicon to `assets/favicon.ico` (if it isn't
+    already there) and uploads it to the bucket as `favicon.ico`. The bucket
+    policy allows anyone to read objects, so the URL works without
+    credentials:
+
+    ```bash
+    curl -I "$(pulumi stack output favicon_url)"
+    ```
+
+    A `200 OK` with `Content-Type: image/x-icon` confirms the upload. You can
+    also open the URL in a browser.
+
+11. Tear everything down when you're done:
 
     ```bash
     pulumi destroy
@@ -264,7 +281,9 @@ services themselves while making use of Pulumi IaC.
 │   ├── iam.py         # Ch 5: IAM user, group, policies, EC2 role + instance profile
 │   ├── secrets.py     # Ch 5: SSM parameters + EC2 SSM access policy
 │   ├── monitoring.py  # Ch 6: CloudWatch dashboard, role, profile, and policies
-│   └── dns.py         # Ch 7: Route 53 private hosted zone, A and CNAME records
+│   ├── dns.py         # Ch 7: Route 53 private hosted zone, A and CNAME records
+│   └── storage.py     # Ch 8: S3 bucket, public access, favicon upload
+├── assets/            # Downloaded favicon (git-ignored, created on first run)
 ├── Pulumi.yaml        # Project metadata
 └── Pulumi.dev.yaml    # Stack config (region, secrets)
 ```
@@ -298,6 +317,7 @@ services themselves while making use of Pulumi IaC.
 - `ec2_monitoring_alarm_sns_topic_name`
 - `ec2_monitoring_alarm_sns_topic_subscription_endpoint`
 - `dns_hosted_zone`, `dns_hosted_zone_record`
+- `s3_storage_id` (the bucket name), `favicon_url`
 
 Inspect them with `pulumi stack output`.
 
@@ -305,5 +325,6 @@ Inspect them with `pulumi stack output`.
 
 RDS (even t3.micro) and Elastic IPs are **not** free tier. The Elastic IP
 also bills while the instance is stopped. The Route 53 hosted zone has a
-small monthly charge too. If you're not actively working
+small monthly charge too, and S3 bills (a tiny amount) for storage and
+requests. If you're not actively working
 through a chapter, run `pulumi destroy` to avoid surprise charges.

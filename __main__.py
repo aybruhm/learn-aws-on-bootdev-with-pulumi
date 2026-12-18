@@ -58,7 +58,18 @@ Ch 7. Route 53 -- DNS
     - A record: www.<domain_name> -> www_record_ip from stack config
     - CNAME record: blog.<domain_name> -> www.<domain_name>
 
-Ch 8-11. S3, CloudFront, ECS, Lambda
+Ch 8. S3 -- Simple Storage Service
+    - Bucket auto-named by Pulumi (patientping-bucket-<suffix>); the name
+      stays stable across deploys
+    - Ownership controls (ObjectWriter) and a public access block that
+      allows public ACLs and bucket policies
+    - Bucket ACL (public-read) and versioning disabled
+    - Bucket policy (PublicReadAllObjects): s3:GetObject on every object
+      for anyone, applied after the public access block
+    - favicon.ico object (image/x-icon), downloaded from the course assets
+      to assets/ on first run, exported as favicon_url
+
+Ch 9-11. CloudFront, ECS, Lambda
     Not yet implemented -- added as the course progresses.
 """
 
@@ -231,7 +242,7 @@ storage_outputs = make_storage(
     tags=DEFAULT_TAGS,
 )
 
-# Downlaod favicon to assets directory
+# Download favicon to assets directory
 download_favicon_to_assets_dir(assets_path=str(ASSETS_DIR))
 
 # Upload favicon to s3 bucket
