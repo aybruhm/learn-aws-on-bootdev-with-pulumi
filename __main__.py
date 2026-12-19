@@ -79,6 +79,9 @@ from pathlib import Path
 import pulumi
 
 from components.backups import make_ec2_backup
+from components.cdn import (
+    make_cdn,
+)
 from components.compute import make_compute
 from components.data_plane import make_data_plane
 from components.dns import make_hosted_zone, make_hosted_zone_records
@@ -92,7 +95,6 @@ from components.networking import make_networking
 from components.secrets import attach_ssm_parameters_to_ec2, make_ssm_parameters
 from components.snapshots import make_snapshots
 from components.storage import (
-    add_public_access_policy,
     download_favicon_to_assets_dir,
     make_storage,
     upload_favicon_to_s3_bucket,
@@ -259,6 +261,14 @@ favicon_bucket = upload_favicon_to_s3_bucket(
     favicon_path=os.path.join(ASSETS_DIR, "favicon-old.ico"),
 )
 
+# Create distributed cdn (cloudfront)
+cdn_outputs = make_cdn(
+    name=APP_NAME,
+    bucket_origin=storage_outputs.bucket,
+    env=env_config,
+    tags=DEFAULT_TAGS,
+)
+
 # # --- Download new favicon to assets directory
 # download_favicon_to_assets_dir(
 #     assets_path=str(ASSETS_DIR),
@@ -274,12 +284,6 @@ favicon_bucket = upload_favicon_to_s3_bucket(
 #     favicon_path=os.path.join(ASSETS_DIR, "favicon-new.ico"),
 # )
 
-# Add public read access to s3 bucket
-add_public_access_policy(
-    name=APP_NAME,
-    bucket=storage_outputs.bucket,
-    public_access_block=storage_outputs.public_access_block,
-)
 
 # Export resources output
 pulumi.export("vpc_id", networking_outputs.vpc.id)
@@ -304,9 +308,18 @@ pulumi.export("ec2_keypair", compute_outputs.key_pair.key_name)
 pulumi.export("ec2_eip_name", compute_outputs.elastic_ip._name)
 pulumi.export("ec2_eip_public_ip", compute_outputs.elastic_ip.public_ip)
 pulumi.export("ec2_ami_id", snapshot_outputs.ec2_ami.id)
-pulumi.export("ec2_launch_template_id", snapshot_outputs.ec2_launch_template.id)
-pulumi.export("ec2_backup_id", ec2_backup_outputs.ec2_instance.id)
-pulumi.export("rds_instance_endpoint", data_plane_bundle.rds_instance.endpoint)
+pulumi.export(
+    "ec2_launch_template_id",
+    snapshot_outputs.ec2_launch_template.id,
+)
+pulumi.export(
+    "ec2_backup_id",
+    ec2_backup_outputs.ec2_instance.id,
+)
+pulumi.export(
+    "rds_instance_endpoint",
+    data_plane_bundle.rds_instance.endpoint,
+)
 pulumi.export(
     "rds_replica_instance_endpoint", data_plane_bundle.rds_replica_instance.endpoint
 )
@@ -390,12 +403,10 @@ pulumi.export(
     ],
 )
 pulumi.export("s3_storage_id", storage_outputs.bucket.id)
+pulumi.export("cdn_distribution_id", cdn_outputs.distribution.id)
 pulumi.export(
-    "favicon_url",
+    "cdn_favicon_url",
     pulumi.Output.concat(
-        "https://",
-        storage_outputs.bucket.bucket_regional_domain_name,
-        "/",
-        favicon_bucket.key,
+        "https://", cdn_outputs.distribution.domain_name, "/", favicon_bucket.key
     ),
 )
