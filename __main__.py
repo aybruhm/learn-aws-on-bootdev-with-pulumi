@@ -86,7 +86,11 @@ from components.cdn import (
 )
 from components.compute import make_compute
 from components.data_plane import make_data_plane
-from components.dns import make_hosted_zone, make_hosted_zone_records
+from components.dns import (
+    make_cloudfront_hosted_zone_record,
+    make_hosted_zone,
+    make_hosted_zone_records,
+)
 from components.iam import make_iam
 from components.monitoring import (
     make_external_monitoring,
@@ -311,6 +315,15 @@ if not pulumi.runtime.is_dry_run():
         )
     )
 
+# Create cname record for distribution cdn
+cloudfront_dns_record_output = make_cloudfront_hosted_zone_record(
+    distribution_domain=cdn_outputs.distribution.domain_name,
+    hosted_zone=hosted_zone_outputs.hosted_zone,
+    env=env_config,
+    tags=DEFAULT_TAGS,
+)
+
+
 # Export resources output
 pulumi.export("vpc_id", networking_outputs.vpc.id)
 pulumi.export(
@@ -424,6 +437,14 @@ pulumi.export(
                 "id": hosted_zone_records_outputs.zone_cname_record.id,
                 "name": hosted_zone_records_outputs.zone_cname_record.name,
                 "type": hosted_zone_records_outputs.zone_cname_record.type,
+            },
+        },
+        {
+            "record": "CNAME",
+            "config": {
+                "id": cloudfront_dns_record_output.id,
+                "name": cloudfront_dns_record_output.name,
+                "type": cloudfront_dns_record_output.type,
             },
         },
     ],

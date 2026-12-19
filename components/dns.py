@@ -1,6 +1,7 @@
 from dataclasses import dataclass
 from typing import Any
 
+import pulumi
 import pulumi_aws as aws
 
 from config import EnvConfig
@@ -63,3 +64,20 @@ def make_hosted_zone_records(
         zone_a_record=zone_a_record,
         zone_cname_record=zone_cname_record,
     )
+
+
+def make_cloudfront_hosted_zone_record(
+    distribution_domain: pulumi.Output[str],
+    hosted_zone: aws.route53.Zone,
+    env: EnvConfig,
+    tags: dict[str, Any],
+) -> aws.route53.Record:
+    zone_cname_record = aws.route53.Record(
+        "cdn-hosted-zone-cname-record",
+        name=f"cdn.{env.domain_name}",
+        ttl=15,
+        zone_id=hosted_zone.id,
+        type=aws.route53.RecordType.CNAME,
+        records=[distribution_domain],
+    )
+    return zone_cname_record
