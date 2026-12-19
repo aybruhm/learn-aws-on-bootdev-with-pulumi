@@ -47,6 +47,71 @@ def add_cloudfront_public_access_policy(
     )
 
 
+def create_cache_invalidation(
+    cdn_distribution_id: str,
+    favicon_name: str,
+) -> str:
+    import subprocess
+
+    favicon_name = favicon_name.removesuffix(".ico")
+
+    process_result = subprocess.run(
+        [
+            "aws",
+            "cloudfront",
+            "create-invalidation",
+            "--distribution-id",
+            cdn_distribution_id,
+            "--paths",
+            f"/{favicon_name}.ico",
+            "--query",
+            "Invalidation.Id",
+            "--output",
+            "text",
+        ],
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+    return process_result.stdout.strip()
+
+
+def wait_and_check_for_invalidation(
+    cdn_distribution_id: str,
+    invalidation_id: str,
+):
+    import subprocess
+
+    process_result = subprocess.run(
+        [
+            "aws",
+            "cloudfront",
+            "wait",
+            "invalidation-completed",
+            "--distribution-id",
+            cdn_distribution_id,
+            "--id",
+            invalidation_id,
+        ],
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+    return process_result.stdout.strip()
+
+
+def invalidate_favicon_cache(cdn_distribution_id: str) -> str:
+    invalidation_id = create_cache_invalidation(
+        cdn_distribution_id=cdn_distribution_id,
+        favicon_name="favicon",
+    )
+    wait_and_check_for_invalidation(
+        cdn_distribution_id=cdn_distribution_id,
+        invalidation_id=invalidation_id,
+    )
+    return invalidation_id
+
+
 def make_cdn(
     name: str,
     bucket_origin: aws.s3.Bucket,

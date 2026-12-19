@@ -80,6 +80,7 @@ import pulumi
 
 from components.backups import make_ec2_backup
 from components.cdn import (
+    invalidate_favicon_cache,
     make_cdn,
 )
 from components.compute import make_compute
@@ -284,6 +285,16 @@ cdn_outputs = make_cdn(
 #     favicon_path=os.path.join(ASSETS_DIR, "favicon-new.ico"),
 # )
 
+
+# Inside .apply() the distribution ID is a plain str. Waiting on the favicon's
+# etag as well makes the invalidation run only after the upload has finished.
+# Skipped during `pulumi preview` so previews don't create invalidations.
+if not pulumi.runtime.is_dry_run():
+    # Invalidate favicon distribution cache
+    pulumi.Output.all(
+        cdn_outputs.distribution.id,
+        favicon_bucket.etag,
+    ).apply(lambda args: invalidate_favicon_cache(args[0]))
 
 # Export resources output
 pulumi.export("vpc_id", networking_outputs.vpc.id)
