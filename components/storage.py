@@ -13,18 +13,23 @@ class StorageOutputs:
     public_access_block: aws.s3.BucketPublicAccessBlock
 
 
-def download_favicon_to_assets_dir(assets_path: str):
+def download_favicon_to_assets_dir(
+    assets_path: str,
+    download_url: str,
+    favicon_name: str = "favicon",
+):
     import os
     import subprocess
 
     os.makedirs(assets_path, exist_ok=True)
-    if not os.path.exists(f"{assets_path}/favicon.ico"):
+    favicon_name = favicon_name.removesuffix(".ico")
+    if not os.path.exists(f"{assets_path}/{favicon_name}.ico"):
         subprocess.run(
             [
                 "wget",
                 "-O",
-                f"{assets_path}/favicon.ico",
-                "https://storage.googleapis.com/qvault-webapp-dynamic-assets/course_assets/patientping-favicon.ico",
+                f"{assets_path}/{favicon_name}.ico",
+                download_url,
             ],
             check=True,
         )
@@ -37,6 +42,9 @@ def upload_favicon_to_s3_bucket(
     favicon_path: str = "assets/favicon.ico",
 ) -> aws.s3.BucketObjectv2:
     # ===== Upload favicon to s3 bucket
+    # Keep one resource name for every favicon version: switching favicon_path
+    # then updates the favicon.ico object in place instead of creating a new
+    # object and deleting the old one (which would delete favicon.ico).
     return aws.s3.BucketObjectv2(
         f"{name}-favicon",
         bucket=bucket.id,

@@ -111,6 +111,8 @@ AVAILABILITY_ZONES = {
     "public": ["eu-north-1a", "eu-north-1b"],
     "private": ["eu-north-1b", "eu-north-1c"],
 }
+OLD_FAVICON_URL = "https://storage.googleapis.com/qvault-webapp-dynamic-assets/course_assets/patientping-favicon.ico"
+NEW_FAVICON_URL = "https://storage.googleapis.com/qvault-webapp-dynamic-assets/course_assets/patientping-bw-favicon.ico"
 
 # Initialize env config
 env_config = load_env_config()
@@ -242,16 +244,35 @@ storage_outputs = make_storage(
     tags=DEFAULT_TAGS,
 )
 
-# Download favicon to assets directory
-download_favicon_to_assets_dir(assets_path=str(ASSETS_DIR))
+# --- Download old favicon to assets directory
+download_favicon_to_assets_dir(
+    assets_path=str(ASSETS_DIR),
+    download_url=OLD_FAVICON_URL,
+    favicon_name="favicon-old",
+)
 
-# Upload favicon to s3 bucket
+# --- Upload old favicon to s3 bucket
 favicon_bucket = upload_favicon_to_s3_bucket(
     name=APP_NAME,
     bucket=storage_outputs.bucket,
     tags=DEFAULT_TAGS,
-    favicon_path=os.path.join(ASSETS_DIR, "favicon.ico"),
+    favicon_path=os.path.join(ASSETS_DIR, "favicon-old.ico"),
 )
+
+# # --- Download new favicon to assets directory
+# download_favicon_to_assets_dir(
+#     assets_path=str(ASSETS_DIR),
+#     download_url=NEW_FAVICON_URL,
+#     favicon_name="favicon-new",
+# )
+
+# # --- Upload new favicon to s3 bucket
+# favicon_bucket = upload_favicon_to_s3_bucket(
+#     name=APP_NAME,
+#     bucket=storage_outputs.bucket,
+#     tags=DEFAULT_TAGS,
+#     favicon_path=os.path.join(ASSETS_DIR, "favicon-new.ico"),
+# )
 
 # Add public read access to s3 bucket
 add_public_access_policy(
