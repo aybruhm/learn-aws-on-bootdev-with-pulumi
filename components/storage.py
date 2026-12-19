@@ -75,18 +75,23 @@ def make_storage(
         },
         bucket=bucket.id,
     )
+    # Block all public access: objects are only served through CloudFront,
+    # whose bucket policy isn't considered public
     bucket_public_access_block = aws.s3.BucketPublicAccessBlock(
         f"{name}-bucket-public-ab",
         bucket=bucket.id,
-        block_public_acls=False,
-        block_public_policy=False,
+        block_public_acls=True,
+        block_public_policy=True,
+        ignore_public_acls=True,
+        restrict_public_buckets=True,
     )
 
     # ==== Create s3 bucket acl and versioning
+    # Private ACL: a public-read bucket ACL would let anyone list the objects
     aws.s3.BucketAcl(
         f"{name}-bucket-acl",
         bucket=bucket.id,
-        acl="public-read",
+        acl="private",
         opts=pulumi.ResourceOptions(
             depends_on=[
                 bucket_ownership_controls,
