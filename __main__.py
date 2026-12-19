@@ -80,6 +80,7 @@ import pulumi
 
 from components.backups import make_ec2_backup
 from components.cdn import (
+    create_signed_url,
     invalidate_favicon_cache,
     make_cdn,
 )
@@ -289,12 +290,26 @@ cdn_outputs = make_cdn(
 # Inside .apply() the distribution ID is a plain str. Waiting on the favicon's
 # etag as well makes the invalidation run only after the upload has finished.
 # Skipped during `pulumi preview` so previews don't create invalidations.
+signed_url = None
 if not pulumi.runtime.is_dry_run():
     # Invalidate favicon distribution cache
     pulumi.Output.all(
         cdn_outputs.distribution.id,
         favicon_bucket.etag,
     ).apply(lambda args: invalidate_favicon_cache(args[0]))
+
+    # Create cloudfront signed url for favicon
+    signed_url = pulumi.Output.all(
+        cdn_outputs.distribution.domain_name,
+        favicon_bucket.key,
+        cdn_outputs.public_key.id,
+    ).apply(
+        lambda args: create_signed_url(
+            url=f"https://{args[0]}/{args[1]}",
+            key_pair_id=args[2],
+            ttl=45,
+        )
+    )
 
 # Export resources output
 pulumi.export("vpc_id", networking_outputs.vpc.id)
@@ -421,3 +436,5 @@ pulumi.export(
         "https://", cdn_outputs.distribution.domain_name, "/", favicon_bucket.key
     ),
 )
+pulumi.export("favicon_signed_url", signed_url)
+pulumi.export("cdn_public_key_id", cdn_outputs.public_key.id)

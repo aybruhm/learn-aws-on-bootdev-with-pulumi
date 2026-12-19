@@ -1,15 +1,70 @@
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Any
 
 import pulumi_aws as aws
 
 from config import EnvConfig
 
+KEYS_DIR = Path(__file__).resolve().parent.parent / "keys"
+CLOUDFRONT_PRIVATE_KEY_PATH = str(KEYS_DIR / "private_key.pem")
+CLOUDFRONT_PUBLIC_KEY_PATH = str(KEYS_DIR / "public_key.pem")
+
 
 @dataclass
 class CDNOutputs:
     distribution: aws.cloudfront.Distribution
     s3_origin_access_control: aws.cloudfront.OriginAccessControl
+    public_key: aws.cloudfront.PublicKey
+    key_group: aws.cloudfront.KeyGroup
+
+
+def _generate_cloudfront_signing_keys(
+    private_key_path: str = CLOUDFRONT_PRIVATE_KEY_PATH,
+    public_key_path: str = CLOUDFRONT_PUBLIC_KEY_PATH,
+) -> str:
+    import os
+    import subprocess
+
+    os.makedirs(
+        os.path.dirname(private_key_path),
+        exist_ok=True,
+    )
+    if not os.path.exists(private_key_path):
+        subprocess.run(
+            [
+                "openssl",
+                "genpkey",
+                "-algorithm",
+                "RSA",
+                "-pkeyopt",
+                "rsa_keygen_bits:2048",
+                "-out",
+                private_key_path,
+            ],
+            check=True,
+            capture_output=True,
+        )
+        os.chmod(private_key_path, 0o600)
+
+    # CloudFront expects the public key in PEM format
+    if not os.path.exists(public_key_path):
+        subprocess.run(
+            [
+                "openssl",
+                "pkey",
+                "-in",
+                private_key_path,
+                "-pubout",
+                "-out",
+                public_key_path,
+            ],
+            check=True,
+            capture_output=True,
+        )
+
+    with open(public_key_path, mode="r") as file:
+        return file.read()
 
 
 def add_cloudfront_public_access_policy(
@@ -112,6 +167,37 @@ def invalidate_favicon_cache(cdn_distribution_id: str) -> str:
     return invalidation_id
 
 
+def create_signed_url(
+    url: str,
+    key_pair_id: str,
+    private_key_path: str = CLOUDFRONT_PRIVATE_KEY_PATH,
+    ttl: int = 15,  # seconds
+) -> str:
+    import subprocess
+    from datetime import UTC, datetime, timedelta
+
+    expires_at = datetime.now(UTC) + timedelta(seconds=ttl)
+    process_result = subprocess.run(
+        [
+            "aws",
+            "cloudfront",
+            "sign",
+            "--url",
+            url,
+            "--key-pair-id",
+            key_pair_id,
+            "--private-key",
+            f"file://{private_key_path}",
+            "--date-less-than",
+            expires_at.strftime("%Y-%m-%dT%H:%M:%SZ"),
+        ],
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+    return process_result.stdout.strip()
+
+
 def make_cdn(
     name: str,
     bucket_origin: aws.s3.Bucket,
@@ -124,6 +210,20 @@ def make_cdn(
         origin_access_control_origin_type="s3",
         signing_behavior="always",
         signing_protocol="sigv4",
+    )
+
+    # ===== Create key group for signed urls
+    public_key = aws.cloudfront.PublicKey(
+        f"{name}-cloudfront-public-key",
+        name=f"{name}-cloudfront-public-key",
+        encoded_key=_generate_cloudfront_signing_keys(),
+        comment="Public key for PatientPing signed urls",
+    )
+    key_group = aws.cloudfront.KeyGroup(
+        f"{name}-cloudfront-key-group",
+        name=f"{name}-cloudfront-key-group",
+        items=[public_key.id],
+        comment="Key group for PatientPing signed urls",
     )
 
     cdn_distribution = aws.cloudfront.Distribution(
@@ -144,6 +244,8 @@ def make_cdn(
                 "HEAD",
             ],
             "target_origin_id": bucket_origin.id,
+            # Only serve requests with a url signed by a key in this group
+            "trusted_key_groups": [key_group.id],
             "viewer_protocol_policy": "allow-all",
             "min_ttl": 0,
             "default_ttl": 3600,
@@ -187,4 +289,6 @@ def make_cdn(
     return CDNOutputs(
         distribution=cdn_distribution,
         s3_origin_access_control=s3_origin_access_control,
+        public_key=public_key,
+        key_group=key_group,
     )
