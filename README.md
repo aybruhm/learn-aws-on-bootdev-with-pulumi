@@ -18,8 +18,9 @@ services themselves while making use of Pulumi IaC.
 | 5 | IAM + SSM | IAM user, group + membership, EC2 read-only policy, EC2 role + instance profile, `/DATABASE_URL` + `/CMO_NAME` SSM parameters, SSM access policy |
 | 6 | CloudWatch | Dashboard, EC2 monitoring role/profile, logs, custom memory/swap metrics, and SNS CPU alarm |
 | 7 | Route 53 — DNS | Private hosted zone (`patientping.internal`) attached to the VPC, `www` A record, `blog` CNAME record |
-| 8 | S3 — Storage | Public-read bucket auto-named by Pulumi (ownership controls, public access block, ACL, versioning disabled), bucket policy for public `s3:GetObject`, `favicon.ico` object |
-| 9–11 | CloudFront, ECS, Lambda | Planned — added as the course progresses |
+| 8 | S3 — Storage | Bucket auto-named by Pulumi (ownership controls, all public access blocked, private ACL, versioning disabled), `favicon.ico` object |
+| 9 | CloudFront — CDN | Distribution in front of the bucket with origin access control, bucket policy allowing only the distribution to read objects, signed URLs (public key + key group), cache invalidation, `cdn` CNAME record in the private hosted zone |
+| 10–11 | ECS, Lambda | Planned — added as the course progresses |
 
 ## Prerequisites
 
@@ -27,8 +28,10 @@ services themselves while making use of Pulumi IaC.
 - AWS credentials available to Pulumi (AWS CLI profile or environment variables).
 - [Pulumi CLI](https://www.pulumi.com/docs/install/) installed and logged in.
 - Python 3.12+ and [uv](https://docs.astral.sh/uv/) — the project manages dependencies with uv.
-- `wget` — used to download the course favicon into `assets/` on the first
+- `wget` — used to download the course favicons into `assets/` on the first
   `pulumi preview` or `pulumi up`.
+- `openssl` — used to generate the CloudFront signing keys in `keys/` on the
+  first `pulumi preview` or `pulumi up`.
 
 ## Getting started
 
@@ -249,19 +252,74 @@ services themselves while making use of Pulumi IaC.
 
 10. Check the favicon in S3 (chapter 8):
 
-    Pulumi downloads the course favicon to `assets/favicon.ico` (if it isn't
-    already there) and uploads it to the bucket as `favicon.ico`. The bucket
-    policy allows anyone to read objects, so the URL works without
-    credentials:
+    Pulumi downloads the course favicons to `assets/` (if they aren't already
+    there) and uploads the active one to the bucket as `favicon.ico`. The
+    bucket blocks all public access and its policy only lets the CloudFront
+    distribution read objects, so direct S3 requests are refused, including
+    listing the bucket:
 
     ```bash
-    curl -I "$(pulumi stack output favicon_url)"
+    BUCKET="$(pulumi stack output s3_storage_id)"
+    REGION="$(pulumi config get aws:region)"
+    curl -I "https://$BUCKET.s3.$REGION.amazonaws.com/favicon.ico"  # 403
+    curl -I "https://$BUCKET.s3.$REGION.amazonaws.com/"             # 403
     ```
 
-    A `200 OK` with `Content-Type: image/x-icon` confirms the upload. You can
-    also open the URL in a browser.
+    The favicon is served through CloudFront instead (step 11).
 
-11. Tear everything down when you're done:
+11. Serve the favicon through CloudFront (chapter 9):
+
+    The distribution only accepts **signed URLs**. Unsigned requests to
+    `cdn_favicon_url` return `403`:
+
+    ```bash
+    curl -I "$(pulumi stack output cdn_favicon_url)"  # 403
+    ```
+
+    On the first run, Pulumi generates an RSA key pair in `keys/`
+    (`private_key.pem` and `public_key.pem`, git-ignored) and registers the
+    public key with CloudFront in a key group. Every `pulumi up` exports a
+    fresh `favicon_signed_url`, valid for 45 seconds:
+
+    ```bash
+    pulumi up
+    curl -I "$(pulumi stack output favicon_signed_url)"  # 200, image/x-icon
+    ```
+
+    To sign a URL yourself, with any expiry, use the private key and the
+    CloudFront public key ID:
+
+    ```bash
+    aws cloudfront sign \
+      --url "$(pulumi stack output cdn_favicon_url)" \
+      --key-pair-id "$(pulumi stack output cdn_public_key_id)" \
+      --private-key file://keys/private_key.pem \
+      --date-less-than "$(date -u -d '+1 hour' +%Y-%m-%dT%H:%M:%SZ)"
+    ```
+
+    **Caching and invalidation.** CloudFront caches the favicon for up to an
+    hour (`default_ttl` 3600). Request the same signed URL twice and the
+    second response shows `x-cache: Hit from cloudfront`. To watch the cache
+    in action:
+
+    1. Deploy with the old favicon block in `__main__.py`, then run the
+       validation script. It signs a URL, requests it twice, prints the
+       `etag` and `x-cache` headers, and checks that the second request is a
+       cache hit:
+
+       ```bash
+       uv run python -m utils.validations
+       ```
+    2. Comment out the old favicon block, uncomment the new one, and run
+       `pulumi up`. S3 now holds the new favicon.
+    3. Every `pulumi up` also invalidates `/favicon.ico` after the upload
+       finishes and waits for the invalidation to complete, so the next
+       request is a `Miss` that fetches the new favicon (new `etag`).
+
+    The `cdn.patientping.internal` CNAME in the private hosted zone points at
+    the distribution's domain, so it only resolves from inside the VPC.
+
+12. Tear everything down when you're done:
 
     ```bash
     pulumi destroy
@@ -282,8 +340,13 @@ services themselves while making use of Pulumi IaC.
 │   ├── secrets.py     # Ch 5: SSM parameters + EC2 SSM access policy
 │   ├── monitoring.py  # Ch 6: CloudWatch dashboard, role, profile, and policies
 │   ├── dns.py         # Ch 7: Route 53 private hosted zone, A and CNAME records
-│   └── storage.py     # Ch 8: S3 bucket, public access, favicon upload
-├── assets/            # Downloaded favicon (git-ignored, created on first run)
+│   │                  # Ch 9: cdn CNAME record for the CloudFront distribution
+│   ├── storage.py     # Ch 8: S3 bucket, favicon download and upload
+│   └── cdn.py         # Ch 9: CloudFront distribution, signed URLs, invalidations
+├── utils/
+│   └── validations.py # Ch 9: checks that CloudFront serves the favicon from cache
+├── assets/            # Downloaded favicons (git-ignored, created on first run)
+├── keys/              # CloudFront signing keys (git-ignored, created on first run)
 ├── Pulumi.yaml        # Project metadata
 └── Pulumi.dev.yaml    # Stack config (region, secrets)
 ```
@@ -317,7 +380,8 @@ services themselves while making use of Pulumi IaC.
 - `ec2_monitoring_alarm_sns_topic_name`
 - `ec2_monitoring_alarm_sns_topic_subscription_endpoint`
 - `dns_hosted_zone`, `dns_hosted_zone_record`
-- `s3_storage_id` (the bucket name), `favicon_url`
+- `s3_storage_id` (the bucket name)
+- `cdn_distribution_id`, `cdn_public_key_id`, `cdn_favicon_url`, `favicon_signed_url`
 
 Inspect them with `pulumi stack output`.
 
@@ -326,5 +390,6 @@ Inspect them with `pulumi stack output`.
 RDS (even t3.micro) and Elastic IPs are **not** free tier. The Elastic IP
 also bills while the instance is stopped. The Route 53 hosted zone has a
 small monthly charge too, and S3 bills (a tiny amount) for storage and
-requests. If you're not actively working
+requests. CloudFront traffic for a single favicon stays within the free
+tier, and the first 1,000 invalidation paths each month are free. If you're not actively working
 through a chapter, run `pulumi destroy` to avoid surprise charges.

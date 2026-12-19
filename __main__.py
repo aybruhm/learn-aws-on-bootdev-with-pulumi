@@ -62,14 +62,28 @@ Ch 8. S3 -- Simple Storage Service
     - Bucket auto-named by Pulumi (patientping-bucket-<suffix>); the name
       stays stable across deploys
     - Ownership controls (ObjectWriter) and a public access block that
-      allows public ACLs and bucket policies
-    - Bucket ACL (public-read) and versioning disabled
-    - Bucket policy (PublicReadAllObjects): s3:GetObject on every object
-      for anyone, applied after the public access block
-    - favicon.ico object (image/x-icon), downloaded from the course assets
-      to assets/ on first run, exported as favicon_url
+      blocks all public access
+    - Bucket ACL (private) and versioning disabled
+    - favicon.ico object (image/x-icon): the old or new course favicon,
+      downloaded to assets/ on first run. Both versions share one Pulumi
+      resource, so switching them updates the object in place
 
-Ch 9-11. CloudFront, ECS, Lambda
+Ch 9. CloudFront -- CDN
+    - Origin access control (patientping-oac) signing requests to S3 with SigV4
+    - Distribution in front of the bucket: GET/HEAD only, cached for 1 hour
+      by default (max 1 day), geo-restricted to US, CA, GB and DE,
+      PriceClass_200, default *.cloudfront.net certificate
+    - Bucket policy (AllowCloudFrontServicePrincipalReadOnly): s3:GetObject
+      for this distribution only, so the bucket isn't readable directly
+    - Signed URLs: RSA key pair generated in keys/ on first run, CloudFront
+      public key and key group trusted by the default cache behavior.
+      Unsigned requests are refused; favicon_signed_url is valid for 45s
+    - Cache invalidation of /favicon.ico after each upload, waiting until it
+      completes (skipped during preview)
+    - CNAME record: cdn.<domain_name> -> the distribution's domain, in the
+      private hosted zone
+
+Ch 10-11. ECS, Lambda
     Not yet implemented -- added as the course progresses.
 """
 
