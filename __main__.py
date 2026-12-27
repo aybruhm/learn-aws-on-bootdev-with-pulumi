@@ -98,7 +98,7 @@ from components.cdn import (
     invalidate_favicon_cache,
     make_cdn,
 )
-from components.compute import make_compute
+from components.compute import make_ec2_compute
 from components.data_plane import make_data_plane
 from components.dns import (
     make_cloudfront_hosted_zone_record,
@@ -158,7 +158,7 @@ public_subnet_a = min(
     networking_outputs.public_subnets,
     key=lambda subnet: subnet._name,
 )
-compute_outputs = make_compute(
+ec2_compute_outputs = make_ec2_compute(
     name=APP_NAME,
     vpc=networking_outputs.vpc,
     public_subnet=public_subnet_a,
@@ -170,10 +170,10 @@ compute_outputs = make_compute(
 # Create snapshots
 snapshot_outputs = make_snapshots(
     name=APP_NAME,
-    ec2_instance=compute_outputs.ec2_instance,
-    key_pair=compute_outputs.key_pair,
+    ec2_instance=ec2_compute_outputs.ec2_instance,
+    key_pair=ec2_compute_outputs.key_pair,
     public_subnet=public_subnet_a,
-    public_security_group=compute_outputs.public_sg,
+    public_security_group=ec2_compute_outputs.public_sg,
     env=env_config,
     tags=DEFAULT_TAGS,
 )
@@ -181,7 +181,7 @@ snapshot_outputs = make_snapshots(
 # Create internal monitoring resources and instance profile
 internal_monitoring_outputs = make_internal_monitoring(
     name=APP_NAME,
-    ec2_instance=compute_outputs.ec2_instance,
+    ec2_instance=ec2_compute_outputs.ec2_instance,
     env=env_config,
     tags=DEFAULT_TAGS,
 )
@@ -190,9 +190,9 @@ internal_monitoring_outputs = make_internal_monitoring(
 # -------- ec2
 ec2_backup_outputs = make_ec2_backup(
     name=APP_NAME,
-    ec2_instance=compute_outputs.ec2_instance,
+    ec2_instance=ec2_compute_outputs.ec2_instance,
     ec2_launch_template=snapshot_outputs.ec2_launch_template,
-    ec2_eip=compute_outputs.elastic_ip,
+    ec2_eip=ec2_compute_outputs.elastic_ip,
     env=env_config,
     tags=DEFAULT_TAGS,
     ec2_instance_profile=internal_monitoring_outputs.ec2_monitoring_profile,
@@ -204,7 +204,7 @@ data_plane_bundle = make_data_plane(
     name=APP_NAME,
     vpc=networking_outputs.vpc,
     availability_zone=eu_west_2c,
-    ec2_public_sg=compute_outputs.public_sg,
+    ec2_public_sg=ec2_compute_outputs.public_sg,
     private_subnets=networking_outputs.private_subnets,
     env=env_config,
     tags=DEFAULT_TAGS,
@@ -355,11 +355,11 @@ pulumi.export(
 )
 pulumi.export("vpc_igw", networking_outputs.internet_gateway.id)
 pulumi.export("vpc_public_rt", networking_outputs.public_rt.id)
-pulumi.export("ec2_id", compute_outputs.ec2_instance.id)
-pulumi.export("ec2_public_sg_id", compute_outputs.public_sg.id)
-pulumi.export("ec2_keypair", compute_outputs.key_pair.key_name)
-pulumi.export("ec2_eip_name", compute_outputs.elastic_ip._name)
-pulumi.export("ec2_eip_public_ip", compute_outputs.elastic_ip.public_ip)
+pulumi.export("ec2_id", ec2_compute_outputs.ec2_instance.id)
+pulumi.export("ec2_public_sg_id", ec2_compute_outputs.public_sg.id)
+pulumi.export("ec2_keypair", ec2_compute_outputs.key_pair.key_name)
+pulumi.export("ec2_eip_name", ec2_compute_outputs.elastic_ip._name)
+pulumi.export("ec2_eip_public_ip", ec2_compute_outputs.elastic_ip.public_ip)
 pulumi.export("ec2_ami_id", snapshot_outputs.ec2_ami.id)
 pulumi.export(
     "ec2_launch_template_id",

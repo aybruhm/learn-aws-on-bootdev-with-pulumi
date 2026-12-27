@@ -65,7 +65,7 @@ def _generate_ssh_keys(
         raise RuntimeError(f"Failed to read public key from {path}.pub: {exc}") from exc
 
 
-def make_compute(
+def make_ec2_compute(
     name: str,
     vpc: aws.ec2.Vpc,
     public_subnet: aws.ec2.Subnet,
