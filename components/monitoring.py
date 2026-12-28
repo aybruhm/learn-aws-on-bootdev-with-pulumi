@@ -221,3 +221,23 @@ def make_monitoring_alarm(
         cw_alarm=cw_alarm,
         cw_sns_subscription=cw_sns_topic_subscription,
     )
+
+
+def make_ecs_monitoring(
+    name: str,
+    env: EnvConfig,
+    tags: dict[str, Any],
+) -> aws.cloudwatch.LogGroup:
+    # ===== Create cloudwatch log group for ecs
+    log_group = aws.cloudwatch.LogGroup(
+        f"/ecs/{name}-ecs",
+        name=f"/ecs/{name}-ecs",
+        retention_in_days=7,
+        region=env.region,
+        tags={
+            **tags,
+            "Name": f"/ecs/{name}-ecs",
+            "Application": f"{name}-svc",
+        },
+    )
+    return log_group

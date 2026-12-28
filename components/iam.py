@@ -17,6 +17,14 @@ class IAMOutputs:
     user_group_membership: aws.iam.UserGroupMembership
 
 
+@dataclass
+class ECSIdentityOutputs:
+    execution_role_policy: aws.iam.Policy
+    execution_role: aws.iam.Role
+    task_role_policy: aws.iam.Policy
+    task_role: aws.iam.Role
+
+
 def make_iam(
     name: str,
     env: EnvConfig,
@@ -130,4 +138,96 @@ def make_iam(
         ec2_role=iam_ec2_role,
         ec2_instance_profile=iam_ec2_instance_profile,
         user_group_membership=iam_group_membership,
+    )
+
+
+def make_identity_for_ecs(
+    name: str,
+    env: EnvConfig,
+) -> ECSIdentityOutputs:
+    # ==== Task policy (read SSM parameter)
+    ecs_task_policy_document = aws.iam.get_policy_document(
+        version="2012-10-17",
+        statements=[
+            {
+                "sid": "ReadSsmParameters",
+                "effect": "Allow",
+                "actions": ["ssm:GetParameter", "ssm:GetParameters"],
+                "resources": [f"arn:aws:ssm:{env.region}:*:parameter/CMO_NAME"],
+            }
+        ],
+    )
+    ecs_task_policy = aws.iam.Policy(
+        f"{name}-ecs-task-policy",
+        name=f"{name}-ecs-task-policy",
+        policy=ecs_task_policy_document.json,
+    )
+
+    ecs_assume_role_policy = json.dumps(
+        {
+            "Version": "2012-10-17",
+            "Statement": [
+                {
+                    "Action": "sts:AssumeRole",
+                    "Effect": "Allow",
+                    "Principal": {
+                        "Service": "ecs-tasks.amazonaws.com",
+                    },
+                }
+            ],
+        }
+    )
+
+    # ==== Create task role
+    ecs_task_role_name = f"{name}-ecs-task-role"
+    ecs_task_role = aws.iam.Role(
+        ecs_task_role_name,
+        name=ecs_task_role_name,
+        description="Allows ECS to call AWS services on your behalf.",
+        force_detach_policies=True,
+        assume_role_policy=ecs_assume_role_policy,
+    )
+
+    # ===== Execution policy (pull images, write logs)
+    ecs_execution_policy_document = aws.iam.get_policy_document(
+        statements=[
+            {
+                "effect": "Allow",
+                "actions": [
+                    "ecr:GetAuthorizationToken",
+                    "ecr:BatchCheckLayerAvailability",
+                    "ecr:GetDownloadUrlForLayer",
+                    "ecr:BatchGetImage",
+                ],
+                "resources": ["*"],
+            },
+            {
+                "effect": "Allow",
+                "actions": ["logs:CreateLogStream", "logs:PutLogEvents"],
+                "resources": [
+                    f"arn:aws:logs:{env.region}:*:log-group:/ecs/{name}-ecs:*"
+                ],
+            },
+        ]
+    )
+    ecs_execution_policy = aws.iam.Policy(
+        f"{name}-ecs-execution-policy",
+        name=f"{name}-ecs-execution-policy",
+        policy=ecs_execution_policy_document.json,
+    )
+
+    # ==== Create execution role
+    ecs_execution_role_name = f"{name}-ecs-execution-role"
+    ecs_execution_role = aws.iam.Role(
+        ecs_execution_role_name,
+        name=ecs_execution_role_name,
+        description="Allows ECS to call AWS services on your behalf.",
+        force_detach_policies=True,
+        assume_role_policy=ecs_assume_role_policy,
+    )
+    return ECSIdentityOutputs(
+        execution_role_policy=ecs_execution_policy,
+        execution_role=ecs_execution_role,
+        task_role=ecs_task_role,
+        task_role_policy=ecs_task_policy,
     )

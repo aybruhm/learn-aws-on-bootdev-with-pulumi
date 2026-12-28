@@ -4,16 +4,32 @@ from typing import Any
 
 import pulumi
 import pulumi_aws as aws
+import pulumi_awsx as awsx
 
+from components.iam import ECSIdentityOutputs
+from components.networking import AlbSecurityGroupOutputs, NetworkingOutputs
 from config import EnvConfig
 
 
 @dataclass
-class ComputeOutputs:
+class EC2ComputeOutputs:
     ec2_instance: aws.ec2.Instance
     key_pair: aws.ec2.KeyPair
     elastic_ip: aws.ec2.Eip
     public_sg: aws.ec2.SecurityGroup
+
+
+@dataclass
+class ECRContainerOutputs:
+    repository: aws.ecr.Repository
+    image: awsx.ecr.Image
+
+
+@dataclass
+class ECSComputeOutputs:
+    alb: aws.alb.LoadBalancer
+    cluster: aws.ecs.Cluster
+    task_defn: aws.ecs.TaskDefinition
 
 
 def _generate_ssh_keys(
@@ -65,6 +81,145 @@ def _generate_ssh_keys(
         raise RuntimeError(f"Failed to read public key from {path}.pub: {exc}") from exc
 
 
+def _build_image(
+    code_path: str = ".",
+    image_name: str = "patientping-ecs",
+) -> None:
+    import subprocess
+
+    result = subprocess.run(
+        [
+            "docker",
+            "buildx",
+            "build",
+            "--platform",
+            "linux/amd64",
+            "--tag",
+            image_name,
+            code_path,
+        ],
+        capture_output=True,
+        check=False,
+        text=True,
+    )
+    if result.returncode != 0:
+        raise RuntimeError(
+            f"Failed to build image {image_name!r} from {code_path!r}: "
+            f"{result.stderr.strip()}"
+        )
+
+
+def _run_and_assert_container_works(
+    container_name: str = "patientping-app",
+    port_to_expose: int = 8000,
+    image_name: str = "patientping-ecs",
+    timeout_seconds: float = 15.0,
+) -> None:
+    import http.client
+    import subprocess
+    import time
+
+    # Idempotency: a previous run may have left a container with this name
+    subprocess.run(
+        ["docker", "rm", "--force", container_name],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+
+    # Run container in the background: app.py serves forever, so a foreground
+    # `docker run` would hang the Pulumi update
+    result = subprocess.run(
+        [
+            "docker",
+            "run",
+            "--detach",
+            "--rm",
+            "--name",
+            container_name,
+            "--publish",
+            f"{port_to_expose}:{port_to_expose}",
+            "--env",
+            f"PORT={port_to_expose}",
+            # Locally there is no region/credentials; skip the 2s IMDS probe
+            "--env",
+            "AWS_EC2_METADATA_DISABLED=true",
+            image_name,
+        ],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if result.returncode != 0:
+        raise RuntimeError(
+            f"Failed to start container {container_name!r} from {image_name!r}: "
+            f"{result.stderr.strip()}"
+        )
+
+    url = f"http://127.0.0.1:{port_to_expose}/"
+    deadline = time.monotonic() + timeout_seconds
+    last_error: Exception | None = None
+    try:
+        while time.monotonic() < deadline:
+            # http.client talks straight to localhost, unlike urllib which
+            # honors HTTP(S)_PROXY env vars
+            connection = http.client.HTTPConnection(
+                "127.0.0.1", port_to_expose, timeout=5
+            )
+            try:
+                connection.request("GET", "/")
+                response = connection.getresponse()
+                body = response.read().decode("utf-8", errors="replace")
+                if response.status == 200 and "Hello from the container" in body:
+                    print(f"Container works: GET {url} -> {body!r}")
+                    return
+                last_error = RuntimeError(
+                    f"unexpected response {response.status}: {body!r}"
+                )
+            except (OSError, http.client.HTTPException) as exc:
+                # Connection refused while the HTTP server is still starting up
+                last_error = exc
+            finally:
+                connection.close()
+            time.sleep(0.25)
+
+        logs = subprocess.run(
+            ["docker", "logs", container_name],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        raise RuntimeError(
+            f"Container {container_name!r} did not serve {url} within "
+            f"{timeout_seconds}s: {last_error}\n"
+            f"Container logs:\n{logs.stdout}{logs.stderr}"
+        )
+    finally:
+        subprocess.run(
+            ["docker", "rm", "--force", container_name],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+
+
+def build_and_run_container_locally(
+    code_path: str = ".",
+    image_name: str = "patientping-ecs",
+    container_name: str = "patientping-app",
+    port_to_expose: int = 8000,
+) -> None:
+    _build_image(
+        code_path=code_path,
+        image_name=image_name,
+    )
+    _run_and_assert_container_works(
+        container_name=container_name,
+        port_to_expose=port_to_expose,
+        image_name=image_name,
+    )
+
+
 def make_ec2_compute(
     name: str,
     vpc: aws.ec2.Vpc,
@@ -75,7 +230,7 @@ def make_ec2_compute(
         str,
         Any,
     ],
-) -> ComputeOutputs:
+) -> EC2ComputeOutputs:
     # ===== Generate SSH Key
     ssh_pub_key = _generate_ssh_keys(key_name=f"{name}-key")
 
@@ -177,9 +332,208 @@ def make_ec2_compute(
         instance_id=ec2_instance.id,
     )
 
-    return ComputeOutputs(
+    return EC2ComputeOutputs(
         key_pair=kp,
         ec2_instance=ec2_instance,
         elastic_ip=eip,
         public_sg=public_sg,
+    )
+
+
+def make_ecr_repository(
+    name: str,
+    code_path: str,
+    tags: dict[str, Any],
+) -> ECRContainerOutputs:
+    # ===== Create repository
+    repo = aws.ecr.Repository(
+        f"{name}-ecs",
+        name=f"{name}-ecs",
+        image_tag_mutability="MUTABLE",
+        force_delete=True,
+        tags={**tags, "Name": f"{name}-ecs"},
+    )
+
+    # Build and push image from ./code
+    image = awsx.ecr.Image(
+        f"{name}-image",
+        repository_url=repo.repository_url,
+        context=code_path,
+        image_tag="latest",
+        platform="linux/amd64",
+    )
+
+    return ECRContainerOutputs(
+        repository=repo,
+        image=image,
+    )
+
+
+def make_ecs_compute(
+    name: str,
+    networking: NetworkingOutputs,
+    alb_sg_outputs: AlbSecurityGroupOutputs,
+    ecr_image: awsx.ecr.Image,
+    ecs_identity_outputs: ECSIdentityOutputs,
+    ecs_log_group: aws.cloudwatch.LogGroup,
+    env: EnvConfig,
+    tags: dict[str, Any],
+) -> ECSComputeOutputs:
+    # ===== Create cluster
+    cluster = aws.ecs.Cluster(
+        f"{name}-ecs-cluster",
+        name=f"{name}-ecs-cluster",
+        settings=[
+            aws.ecs.ClusterSettingArgs(
+                name="containerInsights",
+                value="enabled",
+            )
+        ],
+        tags={**tags, "Name": f"{name}-ecs-cluster"},
+    )
+
+    # ===== Create task definition
+    container_definitions = pulumi.Output.json_dumps(
+        [
+            {
+                "image": ecr_image.image_uri,
+                "name": f"{name}-app",
+                "essential": True,
+                "portMappings": [
+                    {
+                        "containerPort": 8000,
+                        "protocol": "tcp",
+                    }
+                ],
+                "logConfiguration": {
+                    "logDriver": "awslogs",
+                    "options": {
+                        "awslogs-group": ecs_log_group.name,
+                        "awslogs-region": env.region,
+                        "awslogs-stream-prefix": "ecs",
+                    },
+                },
+            }
+        ]
+    )
+    task_definition = aws.ecs.TaskDefinition(
+        f"{name}-ecs-task-defn",
+        family=f"{name}",
+        cpu="256",
+        memory="512",
+        network_mode="awsvpc",
+        requires_compatibilities=["FARGATE"],
+        execution_role_arn=ecs_identity_outputs.execution_role.arn,
+        task_role_arn=ecs_identity_outputs.task_role.arn,
+        container_definitions=container_definitions,
+        tags={**tags, "Name": f"{name}-ecs-task-defn"},
+        opts=pulumi.ResourceOptions(
+            depends_on=[
+                ecs_identity_outputs.execution_role,
+                ecs_identity_outputs.task_role,
+                ecs_log_group,
+            ],
+        ),
+    )
+
+    # ===== Attach task role policy
+    task_role_policy_attachment = aws.iam.RolePolicyAttachment(
+        f"{name}-ecs-task-role-policy-attachment",
+        policy_arn=ecs_identity_outputs.task_role_policy.arn,
+        role=ecs_identity_outputs.task_role.name,
+    )
+
+    # ===== Attach execution role policy
+    execution_role_policy_attachment = aws.iam.RolePolicyAttachment(
+        f"{name}-ecs-execution-role-policy-attachment",
+        policy_arn=ecs_identity_outputs.execution_role_policy.arn,
+        role=ecs_identity_outputs.execution_role.name,
+    )
+
+    # ===== Create alb target group
+    alb_target_group = aws.alb.TargetGroup(
+        f"{name}-alb-tg",
+        name=f"{name}-alb-tg",
+        port=8000,
+        protocol="HTTP",
+        target_type="ip",
+        vpc_id=networking.vpc.id,
+        health_check=aws.alb.TargetGroupHealthCheckArgs(
+            enabled=True,
+            healthy_threshold=3,
+            path="/",
+            timeout=5,
+            interval=25,
+        ),
+        tags={**tags, "Name": f"{name}-alb-tg"},
+    )
+
+    # ===== Create application load balancer
+    alb = aws.alb.LoadBalancer(
+        f"{name}-alb",
+        name=f"{name}-alb",
+        load_balancer_type=aws.alb.LoadBalancerType.APPLICATION,
+        ip_address_type=aws.alb.IpAddressType.IPV4,
+        security_groups=[alb_sg_outputs.alb_external_sg.id],
+        subnets=[subnet.id for subnet in networking.public_subnets],
+        tags={**tags, "Name": f"{name}-alb"},
+    )
+    aws.alb.Listener(
+        f"{name}-alb-http-listener",
+        load_balancer_arn=alb.arn,
+        port=80,
+        protocol="HTTP",
+        default_actions=[
+            aws.alb.ListenerDefaultActionArgs(
+                type="forward",
+                forward=aws.alb.ListenerDefaultActionForwardArgs(
+                    target_groups=[
+                        aws.alb.ListenerDefaultActionForwardTargetGroupArgs(
+                            arn=alb_target_group.arn,
+                        )
+                    ],
+                ),
+            )
+        ],
+    )
+
+    # ===== Create ecs service
+    aws.ecs.Service(
+        f"{name}-service",
+        name=f"{name}-service",
+        cluster=cluster.id,
+        task_definition=task_definition.arn,
+        desired_count=1,
+        load_balancers=[
+            aws.ecs.ServiceLoadBalancerArgs(
+                container_name=f"{name}-app",
+                container_port=8000,
+                target_group_arn=alb_target_group.arn,
+            )
+        ],
+        capacity_provider_strategies=[
+            aws.ecs.ServiceCapacityProviderStrategyArgs(
+                capacity_provider="FARGATE",
+                base=1,
+                weight=100,
+            )
+        ],
+        force_new_deployment=True,
+        network_configuration=aws.ecs.ServiceNetworkConfigurationArgs(
+            subnets=[subnet.id for subnet in networking.public_subnets],
+            assign_public_ip=True,
+            security_groups=[alb_sg_outputs.alb_internal_sg.id],
+        ),
+        tags={**tags, "Name": f"{name}-ecs-service"},
+        opts=pulumi.ResourceOptions(
+            depends_on=[
+                task_role_policy_attachment,
+                execution_role_policy_attachment,
+            ],
+        ),
+    )
+    return ECSComputeOutputs(
+        alb=alb,
+        cluster=cluster,
+        task_defn=task_definition,
     )

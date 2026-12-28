@@ -13,6 +13,12 @@ class NetworkingOutputs:
     public_rt: aws.ec2.RouteTable
 
 
+@dataclass
+class AlbSecurityGroupOutputs:
+    alb_internal_sg: aws.ec2.SecurityGroup
+    alb_external_sg: aws.ec2.SecurityGroup
+
+
 def make_networking(
     name: str,
     availability_zones: dict[str, list[str]],
@@ -23,7 +29,7 @@ def make_networking(
         name,
         tags=tags,
         cidr_block="10.0.0.0/22",
-        enable_dns_hostnames=True, # required for route53 (dns)
+        enable_dns_hostnames=True,  # required for route53 (dns)
     )
 
     # ===== Create subnets
@@ -94,4 +100,72 @@ def make_networking(
         private_subnets=private_subnets,
         internet_gateway=igw,
         public_rt=public_rt,
+    )
+
+
+def make_alb_security_groups(
+    name: str,
+    vpc: aws.ec2.Vpc,
+    tags: dict[str, Any],
+) -> AlbSecurityGroupOutputs:
+    # Create external security group
+    external_sg = aws.ec2.SecurityGroup(
+        f"{name}-external-sg",
+        name=f"{name}-external-sg",
+        vpc_id=vpc.id,
+        description="Allow HTTP traffic from internet to the load balancer",
+        tags={**tags, "Name": f"{name}-external-sg"},
+    )
+    aws.ec2.SecurityGroupRule(
+        f"{name}-external-sg-rule",
+        type="ingress",
+        from_port=80,
+        to_port=80,
+        cidr_blocks=["0.0.0.0/0"],
+        ipv6_cidr_blocks=["::/0"],
+        security_group_id=external_sg.id,
+        protocol="tcp",
+    )
+
+    # Create internal security group
+    internal_sg = aws.ec2.SecurityGroup(
+        f"{name}-internal-sg",
+        name=f"{name}-internal-sg",
+        vpc_id=vpc.id,
+        description="Allow traffic from the load balancer to ECS tasks",
+        tags={**tags, "Name": f"{name}-internal-sg"},
+    )
+    aws.ec2.SecurityGroupRule(
+        f"{name}-internal-sg-rule",
+        type="ingress",
+        protocol="-1",
+        from_port=0,
+        to_port=0,
+        security_group_id=internal_sg.id,
+        source_security_group_id=external_sg.id,
+    )
+
+    # Egress rule for ALB -> ECS tasks (target group port)
+    aws.ec2.SecurityGroupRule(
+        f"{name}-external-sg-egress-rule",
+        type="egress",
+        from_port=8000,
+        to_port=8000,
+        protocol="tcp",
+        security_group_id=external_sg.id,
+        source_security_group_id=internal_sg.id,
+    )
+    # Egress rule for ECS tasks -> ECR API/registry + S3 layers, CloudWatch Logs, SSM, DNS
+    aws.ec2.SecurityGroupRule(
+        f"{name}-internal-sg-egress-rule",
+        type="egress",
+        protocol="-1",
+        from_port=0,
+        to_port=0,
+        cidr_blocks=["0.0.0.0/0"],
+        security_group_id=internal_sg.id,
+    )
+    return AlbSecurityGroupOutputs(
+        alb_internal_sg=internal_sg,
+        alb_external_sg=external_sg,
     )

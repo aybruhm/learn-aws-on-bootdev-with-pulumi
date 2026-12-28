@@ -20,14 +20,16 @@ services themselves while making use of Pulumi IaC.
 | 7 | Route 53 — DNS | Private hosted zone (`patientping.internal`) attached to the VPC, `www` A record, `blog` CNAME record |
 | 8 | S3 — Storage | Bucket auto-named by Pulumi (ownership controls, all public access blocked, private ACL, versioning disabled), `favicon.ico` object |
 | 9 | CloudFront — CDN | Distribution in front of the bucket with origin access control, bucket policy allowing only the distribution to read objects, signed URLs (public key + key group), cache invalidation, `cdn` CNAME record in the private hosted zone |
-| 10–11 | ECS, Lambda | Planned — added as the course progresses |
+| 10 | ECS, ECR, ALB | ECR repository (`patientping-ecs`) with the `code/` image built and pushed by `awsx.ecr.Image`, ECS task + execution IAM roles and policies, CloudWatch log group (`/ecs/patientping-ecs`), ECS cluster, Fargate task definition and service, internet-facing ALB with target group and HTTP listener, ALB external/internal security groups with explicit egress rules, plus a local Docker build and HTTP smoke test of the container on apply |
+| 11 | Lambda | Planned — added as the course progresses |
 
 ## Prerequisites
 
 - An AWS account (free tier covers most of the course).
 - AWS credentials available to Pulumi (AWS CLI profile or environment variables).
 - [Pulumi CLI](https://www.pulumi.com/docs/install/) installed and logged in.
-- Python 3.12+ and [uv](https://docs.astral.sh/uv/) — the project manages dependencies with uv.
+- Python 3.14+ and [uv](https://docs.astral.sh/uv/) — the project manages dependencies with uv.
+- [Docker](https://docs.docker.com/get-docker/) with the `buildx` plugin, running locally — chapter 10 builds and smoke-tests `code/` locally during `pulumi up`, and `awsx.ecr.Image` builds and pushes the `linux/amd64` image to ECR.
 - `wget` — used to download the course favicons into `assets/` on the first
   `pulumi preview` or `pulumi up`.
 - `openssl` — used to generate the CloudFront signing keys in `keys/` on the
@@ -319,7 +321,42 @@ services themselves while making use of Pulumi IaC.
     The `cdn.patientping.internal` CNAME in the private hosted zone points at
     the distribution's domain, so it only resolves from inside the VPC.
 
-12. Tear everything down when you're done:
+12. Confirm the ECS deployment with ALB works (chapter 10). `pulumi up`
+    builds `code/` for `linux/amd64`, pushes the image to the
+    `patientping-ecs` ECR repository, and updates the ECS service behind the
+    ALB. During the update phase of `pulumi up` (skipped in preview), Pulumi
+    also builds the image locally, runs a detached container on port 8000,
+    checks that `GET /` returns `Hello from the container!`, and removes the
+    container.
+
+    Confirm the ECS deployment with ALB works by checking that you get
+    "Hello from the container! From Dr. Strangelove." when you navigate to the
+    ALB DNS name:
+
+    ```bash
+    ALB_DNS="$(pulumi stack output alb_dns_name)"
+    curl "http://$ALB_DNS"
+    # Hello from the container! From Dr. Strangelove.
+    ```
+
+    If the request returns a `503`, the task is still starting or failing
+    health checks. Check the service and the `/ecs/patientping-ecs` CloudWatch
+    log group (7-day retention):
+
+    ```bash
+    CLUSTER="$(pulumi stack output ecs_cluster_name)"
+    aws ecs describe-services --cluster "$CLUSTER" --service patientping-service \
+      --query 'services[0].{desired:desiredCount,running:runningCount,events:events[0:3]}'
+    aws logs tail /ecs/patientping-ecs --follow
+    ```
+
+    The container reads `/CMO_NAME` from SSM with the task role; the execution
+    role lets Fargate pull the image from ECR and write logs. The tasks run in
+    the public subnets with public IPs so they can reach ECR, CloudWatch Logs,
+    and SSM through the internet gateway without a NAT gateway. The ALB listens
+    on port 80 and forwards to the target group on port 8000.
+
+13. Tear everything down when you're done:
 
     ```bash
     pulumi destroy
@@ -332,17 +369,24 @@ services themselves while making use of Pulumi IaC.
 ├── config.py          # Stack configuration (env name, secrets)
 ├── components/
 │   ├── networking.py  # Ch 2: VPC, subnets, internet gateway, route tables
+│   │                  # Ch 10: ALB external/internal security groups
 │   ├── compute.py     # Ch 3: EC2 instance, key pair, Elastic IP, security group
+│   │                  # Ch 10: ECR repository/image, ECS cluster/task/service, ALB
 │   ├── snapshots.py   # Ch 3: AMI and launch template of the web instance
 │   ├── backups.py     # Ch 3: backup instance built from the launch template
 │   ├── data_plane.py  # Ch 4: RDS Postgres primary + read replica
 │   ├── iam.py         # Ch 5: IAM user, group, policies, EC2 role + instance profile
+│   │                  # Ch 10: ECS task and execution roles and policies
 │   ├── secrets.py     # Ch 5: SSM parameters + EC2 SSM access policy
 │   ├── monitoring.py  # Ch 6: CloudWatch dashboard, role, profile, and policies
+│   │                  # Ch 10: ECS CloudWatch log group
 │   ├── dns.py         # Ch 7: Route 53 private hosted zone, A and CNAME records
 │   │                  # Ch 9: cdn CNAME record for the CloudFront distribution
 │   ├── storage.py     # Ch 8: S3 bucket, favicon download and upload
 │   └── cdn.py         # Ch 9: CloudFront distribution, signed URLs, invalidations
+├── code/
+│   ├── Dockerfile     # Ch 10: python:slim image with boto3, runs app.py
+│   └── app.py         # Ch 10: HTTP server on :8000, reads /CMO_NAME from SSM
 ├── utils/
 │   └── validations.py # Ch 9: checks that CloudFront serves the favicon from cache
 ├── assets/            # Downloaded favicons (git-ignored, created on first run)
@@ -382,6 +426,8 @@ services themselves while making use of Pulumi IaC.
 - `dns_hosted_zone`, `dns_hosted_zone_record`
 - `s3_storage_id` (the bucket name)
 - `cdn_distribution_id`, `cdn_public_key_id`, `cdn_favicon_url`, `favicon_signed_url`
+- `ecr_repository_url`, `ecr_repository_image`
+- `ecs_cluster_name`, `ecs_task_defn_arn`, `alb_dns_name`
 
 Inspect them with `pulumi stack output`.
 
@@ -391,5 +437,9 @@ RDS (even t3.micro) and Elastic IPs are **not** free tier. The Elastic IP
 also bills while the instance is stopped. The Route 53 hosted zone has a
 small monthly charge too, and S3 bills (a tiny amount) for storage and
 requests. CloudFront traffic for a single favicon stays within the free
-tier, and the first 1,000 invalidation paths each month are free. If you're not actively working
-through a chapter, run `pulumi destroy` to avoid surprise charges.
+tier, and the first 1,000 invalidation paths each month are free. Chapter 10
+adds charges that are not free tier either: the Application Load Balancer
+bills hourly plus load balancer capacity units, Fargate tasks bill per
+vCPU/memory-hour, and ECR plus CloudWatch Logs add small storage and ingestion
+charges. If you're not actively working through a chapter, run
+`pulumi destroy` to avoid surprise charges.

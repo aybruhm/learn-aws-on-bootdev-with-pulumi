@@ -1,92 +1,3 @@
-"""PatientPing: real AWS infrastructure built alongside the Boot.dev AWS course.
-
-Each chapter of the course introduces a new AWS service; this program provisions the corresponding resources with Pulumi, chapter by chapter.
-
-Architecture (by course chapter)
---------------------------------
-Ch 1. Cloud Computing
-    Core concepts only -- nothing provisioned.
-
-Ch 2. Networking -- VPCs
-    - VPC (10.0.0.0/22) in eu-north-1 with DNS hostnames enabled
-    - 2 public subnets (eu-north-1a/b) and 2 private subnets (eu-north-1b/c)
-    - Internet gateway
-    - Public and private route tables with subnet associations
-
-Ch 3. EC2 -- Elastic Compute Cloud
-    - Security group: SSH from your IP, unrestricted egress
-    - t3.micro Amazon Linux 2023 instance in a public subnet
-    - SSH key pair (generated at ~/.ssh/patientping-key on first deploy)
-    - Elastic IP for a stable public address
-    - AMI snapshot and launch template of the web instance
-    - Backup instance (patientping-web-v2) built from the launch template
-
-Ch 4. RDS -- Relational Database Service
-    - Private subnet group spanning the private subnets
-    - RDS security group: Postgres (5432) from the EC2 security group only
-    - Primary Postgres instance (patientping-db) in eu-north-1b
-      (t3.micro, 20 GB encrypted gp2 storage, latest engine version)
-    - Read replica (patientping-replica)
-
-Ch 5. IAM -- Identity and Access Management
-    - IAM user (patientping-admin-vinny)
-    - Managed policy (patientping-ec2-readonly): ec2:Describe* on all
-      resources
-    - IAM group (patientping-ec2-readers) with the policy attached, and
-      the user added to the group via a user-group membership
-    - IAM role (patientping-ec2-readonly-role) trusted by the EC2 service,
-      with the policy attached, exposed to EC2 through an instance profile
-      on the web instance
-    - SSM parameters:
-      * /DATABASE_URL (SecureString): Postgres connection string built
-        from the RDS endpoint, master password, and database name
-      * /CMO_NAME (String): the CMO name from stack config
-    - IAM policy (patientping-ssm-access) granting ssm:GetParameter /
-      ssm:GetParameters on both parameters, attached to the EC2 role
-
-Ch 6. CloudWatch
-    - Dashboard (patientping-dashboard) charting the backup instance's CPU
-    - IAM role and instance profile for the CloudWatch agent on the backup
-      instance, with policies for logs, custom metrics, and SSM parameters
-    - CPU alarm (patientping-cpu-alarm): average above 20% over 5 minutes
-    - SNS topic (patientping-alerts) with an email subscription, notified on
-      ALARM and OK
-
-Ch 7. Route 53 -- DNS
-    - Private hosted zone (domain_name from stack config, e.g.
-      patientping.internal), resolvable only from within the VPC
-    - A record: www.<domain_name> -> www_record_ip from stack config
-    - CNAME record: blog.<domain_name> -> www.<domain_name>
-
-Ch 8. S3 -- Simple Storage Service
-    - Bucket auto-named by Pulumi (patientping-bucket-<suffix>); the name
-      stays stable across deploys
-    - Ownership controls (ObjectWriter) and a public access block that
-      blocks all public access
-    - Bucket ACL (private) and versioning disabled
-    - favicon.ico object (image/x-icon): the old or new course favicon,
-      downloaded to assets/ on first run. Both versions share one Pulumi
-      resource, so switching them updates the object in place
-
-Ch 9. CloudFront -- CDN
-    - Origin access control (patientping-oac) signing requests to S3 with SigV4
-    - Distribution in front of the bucket: GET/HEAD only, cached for 1 hour
-      by default (max 1 day), geo-restricted to US, CA, GB and DE,
-      PriceClass_200, default *.cloudfront.net certificate
-    - Bucket policy (AllowCloudFrontServicePrincipalReadOnly): s3:GetObject
-      for this distribution only, so the bucket isn't readable directly
-    - Signed URLs: RSA key pair generated in keys/ on first run, CloudFront
-      public key and key group trusted by the default cache behavior.
-      Unsigned requests are refused; favicon_signed_url is valid for 45s
-    - Cache invalidation of /favicon.ico after each upload, waiting until it
-      completes (skipped during preview)
-    - CNAME record: cdn.<domain_name> -> the distribution's domain, in the
-      private hosted zone
-
-Ch 10-11. ECS, Lambda
-    Not yet implemented -- added as the course progresses.
-"""
-
 import os
 from pathlib import Path
 
@@ -98,20 +9,26 @@ from components.cdn import (
     invalidate_favicon_cache,
     make_cdn,
 )
-from components.compute import make_ec2_compute
+from components.compute import (
+    build_and_run_container_locally,
+    make_ec2_compute,
+    make_ecr_repository,
+    make_ecs_compute,
+)
 from components.data_plane import make_data_plane
 from components.dns import (
     make_cloudfront_hosted_zone_record,
     make_hosted_zone,
     make_hosted_zone_records,
 )
-from components.iam import make_iam
+from components.iam import make_iam, make_identity_for_ecs
 from components.monitoring import (
+    make_ecs_monitoring,
     make_external_monitoring,
     make_internal_monitoring,
     make_monitoring_alarm,
 )
-from components.networking import make_networking
+from components.networking import make_alb_security_groups, make_networking
 from components.secrets import attach_ssm_parameters_to_ec2, make_ssm_parameters
 from components.snapshots import make_snapshots
 from components.storage import (
@@ -138,6 +55,17 @@ NEW_FAVICON_URL = "https://storage.googleapis.com/qvault-webapp-dynamic-assets/c
 
 # Initialize env config
 env_config = load_env_config()
+
+# Build and smoke-test the app container locally.
+# is_dry_run() is True during preview (including the preview phase of
+# `pulumi up`), so Docker only runs in the update phase.
+if not pulumi.runtime.is_dry_run():
+    build_and_run_container_locally(
+        code_path=str(ROOT_DIR / "code"),
+        image_name=f"{APP_NAME}-ecs",
+        container_name=f"{APP_NAME}-app",
+        port_to_expose=8000,
+    )
 
 # Create Networking
 networking_outputs = make_networking(
@@ -337,6 +265,45 @@ cloudfront_dns_record_output = make_cloudfront_hosted_zone_record(
     tags=DEFAULT_TAGS,
 )
 
+# Create ecr repository and push image
+ecr_container_outputs = make_ecr_repository(
+    name=APP_NAME,
+    code_path=str(ROOT_DIR / "code"),
+    tags=DEFAULT_TAGS,
+)
+
+# Create identity for ecs task and execution roles
+ecs_identity_outputs = make_identity_for_ecs(
+    name=APP_NAME,
+    env=env_config,
+)
+
+# Create alb security groups
+alb_sg_outputs = make_alb_security_groups(
+    name=APP_NAME,
+    vpc=networking_outputs.vpc,
+    tags=DEFAULT_TAGS,
+)
+
+# Create cloudwatch log group for ecs
+ecs_log_group = make_ecs_monitoring(
+    name=APP_NAME,
+    env=env_config,
+    tags=DEFAULT_TAGS,
+)
+
+# Create ecs compute
+ecs_compute_outputs = make_ecs_compute(
+    name=APP_NAME,
+    networking=networking_outputs,
+    alb_sg_outputs=alb_sg_outputs,
+    ecr_image=ecr_container_outputs.image,
+    ecs_identity_outputs=ecs_identity_outputs,
+    ecs_log_group=ecs_log_group,
+    env=env_config,
+    tags=DEFAULT_TAGS,
+)
+
 
 # Export resources output
 pulumi.export("vpc_id", networking_outputs.vpc.id)
@@ -473,3 +440,8 @@ pulumi.export(
 )
 pulumi.export("favicon_signed_url", signed_url)
 pulumi.export("cdn_public_key_id", cdn_outputs.public_key.id)
+pulumi.export("ecr_repository_url", ecr_container_outputs.repository.repository_url)
+pulumi.export("ecr_repository_image", ecr_container_outputs.image.image_uri)
+pulumi.export("ecs_cluster_name", ecs_compute_outputs.cluster.name)
+pulumi.export("ecs_task_defn_arn", ecs_compute_outputs.task_defn.arn)
+pulumi.export("alb_dns_name", ecs_compute_outputs.alb.dns_name)
