@@ -25,6 +25,11 @@ class ECSIdentityOutputs:
     task_role: aws.iam.Role
 
 
+@dataclass
+class LambdaIdentityOutputs:
+    role: aws.iam.Role
+
+
 def make_iam(
     name: str,
     env: EnvConfig,
@@ -231,3 +236,32 @@ def make_identity_for_ecs(
         task_role=ecs_task_role,
         task_role_policy=ecs_task_policy,
     )
+
+
+def make_identity_for_lambda(name: str) -> LambdaIdentityOutputs:
+    assume_role_policy = aws.iam.get_policy_document(
+        statements=[
+            {
+                "principals": [
+                    {
+                        "type": "Service",
+                        "identifiers": ["lambda.amazonaws.com"],
+                    }
+                ],
+                "effect": "Allow",
+                "actions": ["sts:AssumeRole"],
+            }
+        ]
+    )
+    role = aws.iam.Role(
+        f"{name}-lambda-role",
+        name=f"{name}-lambda-role",
+        description="Allow Lambda function to call CloudWatch.",
+        assume_role_policy=assume_role_policy.json,
+    )
+    aws.iam.RolePolicyAttachment(
+        f"{name}-lambda-basic-execution-policy-attachment",
+        role=role.name,
+        policy_arn="arn:aws:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole",
+    )
+    return LambdaIdentityOutputs(role=role)

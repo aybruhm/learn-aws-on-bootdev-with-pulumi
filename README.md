@@ -21,7 +21,7 @@ services themselves while making use of Pulumi IaC.
 | 8 | S3 — Storage | Bucket auto-named by Pulumi (ownership controls, all public access blocked, private ACL, versioning disabled), `favicon.ico` object |
 | 9 | CloudFront — CDN | Distribution in front of the bucket with origin access control, bucket policy allowing only the distribution to read objects, signed URLs (public key + key group), cache invalidation, `cdn` CNAME record in the private hosted zone |
 | 10 | ECS, ECR, ALB | ECR repository (`patientping-ecs`) with the `code/` image built and pushed by `awsx.ecr.Image`, ECS task + execution IAM roles and policies, CloudWatch log group (`/ecs/patientping-ecs`), ECS cluster, Fargate task definition and service, internet-facing ALB with target group and HTTP listener, ALB external/internal security groups with explicit egress rules, plus a local Docker build and HTTP smoke test of the container on apply |
-| 11 | Lambda | Planned — added as the course progresses |
+| 11 | Lambda + API Gateway | Lambda function (`patientping-ip-function`, Python 3.14, handler `lambda_function.lambda_handler`) packaged from `code/lambda_function.py` via `AssetArchive`, IAM execution role with `AWSLambdaBasicExecutionRole`, API Gateway HTTP API (`patientping-ip-api`) with an `AWS_PROXY` integration, `$default` route and `$default` stage, and `lambda:InvokeFunction` permission |
 
 ## Prerequisites
 
@@ -356,7 +356,35 @@ services themselves while making use of Pulumi IaC.
     and SSM through the internet gateway without a NAT gateway. The ALB listens
     on port 80 and forwards to the target group on port 8000.
 
-13. Tear everything down when you're done:
+13. Confirm the Lambda function and API Gateway work (chapter 11).
+
+    Pulumi packages `code/lambda_function.py` into the Lambda deployment
+    package with `AssetArchive`, creates the `patientping-ip-function`
+    function (Python 3.14, handler `lambda_function.lambda_handler`),
+    attaches `AWSLambdaBasicExecutionRole` to its execution role, and adds
+    the `patientping-ip-api` HTTP API with an `AWS_PROXY` integration,
+    `$default` route, and `$default` stage.
+
+    Confirm the API Gateway works with Lambda by opening the
+    `api_gateway_url` from the `lambda_function` stack output in a browser.
+    It should say "Your IP address is: <ip address>":
+
+    ```bash
+    pulumi stack output lambda_function
+    # {
+    #   "api_gateway_url": "https://<api-id>.execute-api.eu-north-1.amazonaws.com",
+    #   "arn": "arn:aws:lambda:eu-north-1:<account>:function:patientping-ip-function",
+    #   "id": "patientping-ip-function"
+    # }
+    ```
+
+    The handler extracts the client IP from the API Gateway proxy event
+    (`requestContext.http.sourceIp` with payload format 2.0, falling back to
+    `requestContext.identity.sourceIp` or `X-Forwarded-For`), logs it to
+    `/aws/lambda/patientping-ip-function` in CloudWatch Logs, and returns it
+    as plain text.
+
+14. Tear everything down when you're done:
 
     ```bash
     pulumi destroy
@@ -370,13 +398,16 @@ services themselves while making use of Pulumi IaC.
 ├── components/
 │   ├── networking.py  # Ch 2: VPC, subnets, internet gateway, route tables
 │   │                  # Ch 10: ALB external/internal security groups
+│   │                  # Ch 11: API Gateway HTTP API, Lambda integration, route, stage
 │   ├── compute.py     # Ch 3: EC2 instance, key pair, Elastic IP, security group
 │   │                  # Ch 10: ECR repository/image, ECS cluster/task/service, ALB
+│   │                  # Ch 11: Lambda IP function packaged from code/lambda_function.py
 │   ├── snapshots.py   # Ch 3: AMI and launch template of the web instance
 │   ├── backups.py     # Ch 3: backup instance built from the launch template
 │   ├── data_plane.py  # Ch 4: RDS Postgres primary + read replica
 │   ├── iam.py         # Ch 5: IAM user, group, policies, EC2 role + instance profile
 │   │                  # Ch 10: ECS task and execution roles and policies
+│   │                  # Ch 11: Lambda execution role + basic execution policy
 │   ├── secrets.py     # Ch 5: SSM parameters + EC2 SSM access policy
 │   ├── monitoring.py  # Ch 6: CloudWatch dashboard, role, profile, and policies
 │   │                  # Ch 10: ECS CloudWatch log group
@@ -385,8 +416,9 @@ services themselves while making use of Pulumi IaC.
 │   ├── storage.py     # Ch 8: S3 bucket, favicon download and upload
 │   └── cdn.py         # Ch 9: CloudFront distribution, signed URLs, invalidations
 ├── code/
-│   ├── Dockerfile     # Ch 10: python:slim image with boto3, runs app.py
-│   └── app.py         # Ch 10: HTTP server on :8000, reads /CMO_NAME from SSM
+│   ├── Dockerfile         # Ch 10: python:slim image with boto3, runs app.py
+│   ├── app.py             # Ch 10: HTTP server on :8000, reads /CMO_NAME from SSM
+│   └── lambda_function.py # Ch 11: API Gateway proxy handler returning caller IP
 ├── utils/
 │   └── validations.py # Ch 9: checks that CloudFront serves the favicon from cache
 ├── assets/            # Downloaded favicons (git-ignored, created on first run)
@@ -428,6 +460,7 @@ services themselves while making use of Pulumi IaC.
 - `cdn_distribution_id`, `cdn_public_key_id`, `cdn_favicon_url`, `favicon_signed_url`
 - `ecr_repository_url`, `ecr_repository_image`
 - `ecs_cluster_name`, `ecs_task_defn_arn`, `alb_dns_name`
+- `lambda_function` (`id`, `arn`, `api_gateway_url`)
 
 Inspect them with `pulumi stack output`.
 
@@ -441,5 +474,6 @@ tier, and the first 1,000 invalidation paths each month are free. Chapter 10
 adds charges that are not free tier either: the Application Load Balancer
 bills hourly plus load balancer capacity units, Fargate tasks bill per
 vCPU/memory-hour, and ECR plus CloudWatch Logs add small storage and ingestion
-charges. If you're not actively working through a chapter, run
-`pulumi destroy` to avoid surprise charges.
+charges. Chapter 11's Lambda function and API Gateway HTTP API add small
+per-request charges beyond their free tiers. If you're not actively working
+through a chapter, run `pulumi destroy` to avoid surprise charges.

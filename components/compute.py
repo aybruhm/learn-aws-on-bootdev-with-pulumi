@@ -1,12 +1,13 @@
 import ipaddress
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Any
 
 import pulumi
 import pulumi_aws as aws
 import pulumi_awsx as awsx
 
-from components.iam import ECSIdentityOutputs
+from components.iam import ECSIdentityOutputs, LambdaIdentityOutputs
 from components.networking import AlbSecurityGroupOutputs, NetworkingOutputs
 from config import EnvConfig
 
@@ -30,6 +31,11 @@ class ECSComputeOutputs:
     alb: aws.alb.LoadBalancer
     cluster: aws.ecs.Cluster
     task_defn: aws.ecs.TaskDefinition
+
+
+@dataclass
+class LambdaComputeOutputs:
+    function: aws.lambda_.Function
 
 
 def _generate_ssh_keys(
@@ -537,3 +543,31 @@ def make_ecs_compute(
         cluster=cluster,
         task_defn=task_definition,
     )
+
+
+def make_lambda_function_compute(
+    name: str,
+    lambda_identity_outputs: LambdaIdentityOutputs,
+    env: EnvConfig,
+    tags: dict[str, Any],
+    path_to_handler_code: str = "code/lambda_function.py",
+) -> LambdaComputeOutputs:
+    # ===== Create lambda function
+    function_name = f"{name}-ip-function"
+    function = aws.lambda_.Function(
+        function_name,
+        name=function_name,
+        description="Function to let you know what your IP address is.",
+        region=env.region,
+        memory_size=215,
+        role=lambda_identity_outputs.role.arn,
+        runtime=aws.lambda_.Runtime.PYTHON3D14,
+        handler="lambda_function.lambda_handler",
+        code=pulumi.AssetArchive(
+            {
+                Path(path_to_handler_code).name: pulumi.FileAsset(path_to_handler_code),
+            }
+        ),
+        tags={**tags, "Name": function_name},
+    )
+    return LambdaComputeOutputs(function=function)

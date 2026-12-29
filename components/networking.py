@@ -1,6 +1,7 @@
 from dataclasses import dataclass
 from typing import Any
 
+import pulumi
 import pulumi_aws as aws
 
 
@@ -17,6 +18,11 @@ class NetworkingOutputs:
 class AlbSecurityGroupOutputs:
     alb_internal_sg: aws.ec2.SecurityGroup
     alb_external_sg: aws.ec2.SecurityGroup
+
+
+@dataclass
+class ApiGatewayOutputs:
+    api: aws.apigatewayv2.Api
 
 
 def make_networking(
@@ -169,3 +175,56 @@ def make_alb_security_groups(
         alb_internal_sg=internal_sg,
         alb_external_sg=external_sg,
     )
+
+
+def make_api_gateway(
+    name: str,
+    lambda_function: aws.lambda_.Function,
+    tags: dict[str, Any],
+) -> ApiGatewayOutputs:
+    # ===== Create API gateway
+    api = aws.apigatewayv2.Api(
+        f"{name}-ip-api",
+        name=f"{name}-ip-api",
+        protocol_type="HTTP",
+        tags={**tags, "Name": f"{name}-ip-api"},
+    )
+
+    # ===== Create API Integration for gateway
+    integration = aws.apigatewayv2.Integration(
+        f"{name}-ip-api-integration",
+        api_id=api.id,
+        integration_type="AWS_PROXY",
+        description="Handle API request to Lambda",
+        integration_method="POST",
+        integration_uri=lambda_function.arn,
+        payload_format_version="2.0",
+    )
+
+    # ===== Allow API Gateway to invoke the Lambda function
+    aws.lambda_.Permission(
+        f"{name}-ip-api-lambda-permission",
+        action="lambda:InvokeFunction",
+        function=lambda_function.name,
+        principal="apigateway.amazonaws.com",
+        source_arn=pulumi.Output.concat(api.execution_arn, "/*/*"),
+    )
+
+    # ===== Create API route for gateway
+    route = aws.apigatewayv2.Route(
+        f"{name}-ip-api-route",
+        api_id=api.id,
+        route_key="$default",
+        target=pulumi.Output.concat("integrations/", integration.id),
+    )
+
+    # ===== Create API stage for gateway
+    aws.apigatewayv2.Stage(
+        f"{name}-ip-api-stage",
+        api_id=api.id,
+        name="$default",
+        auto_deploy=True,
+        tags={**tags, "Name": f"{name}-ip-api-stage"},
+        opts=pulumi.ResourceOptions(depends_on=[route]),
+    )
+    return ApiGatewayOutputs(api=api)
