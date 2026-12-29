@@ -16,6 +16,7 @@ from components.compute import (
     make_ecs_compute,
     make_lambda_function_compute,
 )
+from components.data_plane import make_data_plane
 from components.dns import (
     make_cloudfront_hosted_zone_record,
     make_hosted_zone,
@@ -33,6 +34,7 @@ from components.networking import (
     make_api_gateway,
     make_networking,
 )
+from components.secrets import attach_ssm_parameters_to_ec2, make_ssm_parameters
 from components.snapshots import make_snapshots
 from components.storage import (
     download_favicon_to_assets_dir,
@@ -131,31 +133,31 @@ ec2_backup_outputs = make_ec2_backup(
 
 # Create data plane
 eu_west_2c = AVAILABILITY_ZONES["private"][0]
-# data_plane_bundle = make_data_plane(
-#     name=APP_NAME,
-#     vpc=networking_outputs.vpc,
-#     availability_zone=eu_west_2c,
-#     ec2_public_sg=ec2_compute_outputs.public_sg,
-#     private_subnets=networking_outputs.private_subnets,
-#     env=env_config,
-#     tags=DEFAULT_TAGS,
-# )
+data_plane_bundle = make_data_plane(
+    name=APP_NAME,
+    vpc=networking_outputs.vpc,
+    availability_zone=eu_west_2c,
+    ec2_public_sg=ec2_compute_outputs.public_sg,
+    private_subnets=networking_outputs.private_subnets,
+    env=env_config,
+    tags=DEFAULT_TAGS,
+)
 
-# # Create ssm parameters
-# ssm_parameters_outputs = make_ssm_parameters(
-#     name=APP_NAME,
-#     data_plane_rds_instance=data_plane_bundle.rds_instance,
-#     env=env_config,
-#     tags=DEFAULT_TAGS,
-# )
-# attach_ssm_parameters_to_ec2(
-#     name=APP_NAME,
-#     ec2_role=iam_outputs.ec2_role,
-#     parameters=[
-#         ssm_parameters_outputs.cmo_name_ssmparameter.name,
-#         ssm_parameters_outputs.db_url_ssmparameter.name,
-#     ],
-# )
+# Create ssm parameters
+ssm_parameters_outputs = make_ssm_parameters(
+    name=APP_NAME,
+    data_plane_rds_instance=data_plane_bundle.rds_instance,
+    env=env_config,
+    tags=DEFAULT_TAGS,
+)
+attach_ssm_parameters_to_ec2(
+    name=APP_NAME,
+    ec2_role=iam_outputs.ec2_role,
+    parameters=[
+        ssm_parameters_outputs.cmo_name_ssmparameter.name,
+        ssm_parameters_outputs.db_url_ssmparameter.name,
+    ],
+)
 
 # Create monitoring (with cloudwatch)
 external_monitoring_outputs = make_external_monitoring(
@@ -357,13 +359,13 @@ pulumi.export(
     "ec2_backup_id",
     ec2_backup_outputs.ec2_instance.id,
 )
-# pulumi.export(
-#     "rds_instance_endpoint",
-#     data_plane_bundle.rds_instance.endpoint,
-# )
-# pulumi.export(
-#     "rds_replica_instance_endpoint", data_plane_bundle.rds_replica_instance.endpoint
-# )
+pulumi.export(
+    "rds_instance_endpoint",
+    data_plane_bundle.rds_instance.endpoint,
+)
+pulumi.export(
+    "rds_replica_instance_endpoint", data_plane_bundle.rds_replica_instance.endpoint
+)
 pulumi.export("iam_user_id", iam_outputs.user.id)
 pulumi.export("iam_policy_id", iam_outputs.policy.id)
 pulumi.export("iam_group_id", iam_outputs.group.id)
@@ -375,14 +377,14 @@ pulumi.export(
         "user": iam_outputs.user_group_membership.user,
     },
 )
-# pulumi.export(
-#     "db_url_ssm_parameter_id",
-#     ssm_parameters_outputs.db_url_ssmparameter.id,
-# )
-# pulumi.export(
-#     "cmo_name_ssm_parameter_id",
-#     ssm_parameters_outputs.cmo_name_ssmparameter.id,
-# )
+pulumi.export(
+    "db_url_ssm_parameter_id",
+    ssm_parameters_outputs.db_url_ssmparameter.id,
+)
+pulumi.export(
+    "cmo_name_ssm_parameter_id",
+    ssm_parameters_outputs.cmo_name_ssmparameter.id,
+)
 pulumi.export(
     "cw_dashboard_name",
     external_monitoring_outputs.cw_dashboard.dashboard_name,
